@@ -21,6 +21,8 @@ export const BatchJoinerPanel: React.FC<BatchJoinerPanelProps> = ({
   const [rawTargets, setRawTargets] = useState(initialTargetsText);
   const [action, setAction] = useState<'join' | 'leave'>('join');
   const [delayMs, setDelayMs] = useState(900);
+  const [maxDelayMs, setMaxDelayMs] = useState(1400);
+  const [maxTargets, setMaxTargets] = useState(25);
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [summaryMsg, setSummaryMsg] = useState('');
@@ -39,7 +41,7 @@ export const BatchJoinerPanel: React.FC<BatchJoinerPanelProps> = ({
     }
   }, [initialTargetsText]);
 
-  const parsedTargets = useMemo(() => parseBatchChatTargets(rawTargets), [rawTargets]);
+  const parsedTargets = useMemo(() => parseBatchChatTargets(rawTargets, maxTargets), [rawTargets, maxTargets]);
 
   const toggleAccount = (id: string) => {
     setSelectedIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -69,6 +71,8 @@ export const BatchJoinerPanel: React.FC<BatchJoinerPanelProps> = ({
           rawTargets,
           action,
           delayMs,
+          maxDelayMs: Math.max(delayMs, maxDelayMs),
+          maxTargets,
         }),
       });
       const data = await res.json();
@@ -160,7 +164,7 @@ export const BatchJoinerPanel: React.FC<BatchJoinerPanelProps> = ({
         </div>
       )}
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div>
           <label htmlFor="batch-join-action" className="block text-xs font-medium text-slate-700 mb-1.5">
             نوع العملية
@@ -177,25 +181,56 @@ export const BatchJoinerPanel: React.FC<BatchJoinerPanelProps> = ({
         </div>
         <div>
           <label htmlFor="batch-join-delay" className="block text-xs font-medium text-slate-700 mb-1.5">
-            الفاصل بين كل طلب (مللي ثانية)
+            الفاصل الأدنى (400–30000 ms)
           </label>
           <input
             id="batch-join-delay"
             type="number"
             dir="ltr"
             min={400}
-            max={10000}
+            max={30000}
             value={delayMs}
-            onChange={(e) => setDelayMs(Number(e.target.value))}
+            onChange={(e) => setDelayMs(Math.max(400, Math.min(30000, Number(e.target.value) || 400)))}
             placeholder="900"
             className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono-tabular text-left"
+          />
+        </div>
+        <div>
+          <label htmlFor="batch-join-delay-max" className="block text-xs font-medium text-slate-700 mb-1.5">
+            الفاصل الأقصى (عشوائي ms)
+          </label>
+          <input
+            id="batch-join-delay-max"
+            type="number"
+            dir="ltr"
+            min={delayMs}
+            max={30000}
+            value={maxDelayMs}
+            onChange={(e) => setMaxDelayMs(Math.max(delayMs, Math.min(30000, Number(e.target.value) || delayMs)))}
+            placeholder="1400"
+            className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono-tabular text-left"
+          />
+        </div>
+        <div>
+          <label htmlFor="batch-join-max-targets" className="block text-xs font-medium text-slate-700 mb-1.5">
+            سقف الأهداف (1–100 هدف)
+          </label>
+          <input
+            id="batch-join-max-targets"
+            type="number"
+            min={1}
+            max={100}
+            value={maxTargets}
+            onChange={(e) => setMaxTargets(Math.max(1, Math.min(100, Number(e.target.value) || 25)))}
+            placeholder="25"
+            className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono-tabular"
           />
         </div>
       </div>
 
       <div>
         <label htmlFor="batch-join-targets" className="block text-xs font-medium text-slate-700 mb-1.5">
-          قائمة القنوات أو المجموعات أو روابط الدعوة الخاصة (رابط في كل سطر — حتى 25 هدفاً)
+          قائمة القنوات أو المجموعات أو روابط الدعوة الخاصة (رابط في كل سطر — حتى {maxTargets} هدفاً)
         </label>
         <textarea
           id="batch-join-targets"

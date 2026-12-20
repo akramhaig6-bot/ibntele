@@ -457,6 +457,8 @@ export interface WorkSchedule {
   timezone: string;
   activeDays: string[];
   nightLockEnabled?: boolean;
+  nightLockStartHour?: string;
+  nightLockEndHour?: string;
 }
 
 export interface FollowUpStep {
@@ -673,6 +675,7 @@ export interface WarmingPlanProgress {
   dailyMatrix: WarmingDaySpec[];
   lastExecutedAt: string | null;
   isCompleted: boolean;
+  cooldownHours?: number;
 }
 
 export interface BatchJoinTargetResult {
@@ -708,6 +711,11 @@ export interface ScrapeExtractOptions {
   outputMode?: ScrapeOutputMode;
   sortOrder?: ScrapeSortOrder;
   perUrlFilters?: Record<string, Partial<ScrapeExtractOptions>>;
+  dateFrom?: string;
+  dateTo?: string;
+  fetchDelayMs?: number;
+  maxRetries?: number;
+  maxErrorsStopLimit?: number;
 }
 
 export interface StandaloneCleanerFilters {

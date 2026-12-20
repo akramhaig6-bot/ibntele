@@ -90,25 +90,43 @@ export const HealthPolicyPanel: React.FC = () => {
           </button>
         </div>
         {notice && <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-800">{notice}</div>}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 text-xs">
           {(
             [
-              ['floodWaitDeduction', 'خصم FloodWait'],
-              ['floodWaitCap', 'سقف خصم FloodWait'],
-              ['spamReportDeduction', 'خصم بلاغ إزعاج'],
-              ['spamReportCap', 'سقف خصم البلاغات'],
-              ['failedCheckDeduction', 'خصم فشل الفحص'],
-              ['cleanCheckRecovery', 'استعادة الفحص السليم'],
-              ['autoStopConsecutiveErrors', 'حد الأخطاء المتتالية'],
-              ['autoRewarmThreshold', 'عتبة العودة للتسخين'],
+              ['floodWaitDeduction', 'خصم FloodWait', 0, 100, 'نقطة'],
+              ['floodWaitCap', 'سقف خصم FloodWait', 0, 100, 'نقطة'],
+              ['spamReportDeduction', 'خصم بلاغ إزعاج', 0, 100, 'نقطة'],
+              ['spamReportCap', 'سقف خصم البلاغات', 0, 100, 'نقطة'],
+              ['failedCheckDeduction', 'خصم فشل الفحص', 0, 100, 'نقطة'],
+              ['authKeyErrorDeduction', 'خصم خطأ AuthKey', 0, 100, 'نقطة'],
+              ['cleanCheckRecovery', 'استعادة الفحص السليم', 0, 50, 'نقطة'],
+              ['minProportionalBudgetPct', 'الحد الأدنى للميزانية المتناسبة', 10, 100, '%'],
+              ['autoRewarmThreshold', 'عتبة العودة للتسخين', 0, 95, 'درجة'],
+              ['autoStopConsecutiveErrors', 'حد الأخطاء المتتالية', 0, 100, 'خطأ'],
+              ['autoStopFloodsPerHour', 'حد FloodWait في الساعة', 0, 50, 'مرة/س'],
+              ['auditIntervalHours', 'فاصل التدقيق الدوري', 1, 72, 'ساعة'],
+              ['bandFullMin', 'حد نطاق الأتمتة الكاملة', 10, 100, 'درجة'],
+              ['bandNoBulkMin', 'حد نطاق منع الجماعي البارد', 5, 99, 'درجة'],
+              ['bandNoJoinMin', 'حد نطاق منع الانضمام', 1, 98, 'درجة'],
             ] as const
-          ).map(([key, label]) => (
+          ).map(([key, label, min, max, unit]) => (
             <label key={key} className="space-y-1 text-slate-600">
-              <span>{label}</span>
+              <span className="flex items-center justify-between gap-1">
+                <span>{label}</span>
+                <span className="text-[10px] text-slate-400 font-mono-tabular">({min}–{max} {unit})</span>
+              </span>
               <input
                 type="number"
-                value={policy[key]}
-                onChange={(e) => setPolicy((p) => ({ ...p, [key]: Number(e.target.value) || 0 }))}
+                min={min}
+                max={max}
+                value={policy[key] ?? (DEFAULT_HEALTH_POLICY[key] ?? 0)}
+                onChange={(e) => {
+                  const raw = Number(e.target.value);
+                  setPolicy((p) => ({
+                    ...p,
+                    [key]: Number.isFinite(raw) ? Math.max(min, Math.min(max, raw)) : min,
+                  }));
+                }}
                 className="w-full h-9 px-2.5 border border-slate-300 rounded-lg text-slate-900 font-mono-tabular"
               />
             </label>
@@ -160,10 +178,10 @@ export const HealthPolicyPanel: React.FC = () => {
           <h3 className="text-sm font-bold text-slate-900">جدول مرجعي لنطاقات الدرجة والأهلية</h3>
           <div className="divide-y divide-slate-100 text-xs">
             {[
-              ['80–100', 'كامل الأتمتة مسموحة', 'ميزانية 100%', 'text-emerald-700'],
-              ['50–79', 'منع الإرسال الجماعي البارد الجديد', 'ميزانية متناسبة (≥ 30%)', 'text-sky-700'],
-              ['25–49', 'منع الإرسال الجماعي والانضمام للمجموعات', 'إعادة تسخين إلزامية', 'text-amber-700'],
-              ['1–24', 'إيقاف الإرسال الصادر بالكامل', 'فحص واسترداد فقط', 'text-orange-700'],
+              [`${policy.bandFullMin ?? 80}–100`, 'كامل الأتمتة مسموحة', 'ميزانية 100%', 'text-emerald-700'],
+              [`${policy.bandNoBulkMin ?? 50}–${Math.max(0, (policy.bandFullMin ?? 80) - 1)}`, 'منع الإرسال الجماعي البارد الجديد', `ميزانية متناسبة (≥ ${policy.minProportionalBudgetPct}%)`, 'text-sky-700'],
+              [`${policy.bandNoJoinMin ?? 25}–${Math.max(0, (policy.bandNoBulkMin ?? 50) - 1)}`, 'منع الإرسال الجماعي والانضمام للمجموعات', `إعادة تسخين إلزامية (< ${policy.autoRewarmThreshold})`, 'text-amber-700'],
+              [`1–${Math.max(1, (policy.bandNoJoinMin ?? 25) - 1)}`, 'إيقاف الإرسال الصادر بالكامل', 'فحص واسترداد فقط', 'text-orange-700'],
               ['0', 'تعليق كامل', 'حظر مؤقت أو نهائي', 'text-rose-700'],
             ].map(([range, rule, budget, color]) => (
               <div key={range} className="py-2 flex items-center justify-between gap-2">

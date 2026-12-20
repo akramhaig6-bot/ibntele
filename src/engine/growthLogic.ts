@@ -1111,26 +1111,29 @@ export function computeAdaptiveDelayState(params: {
   event: 'flood' | 'clean';
   maxMultiplier?: number;
   decayEveryCleanOps?: number;
+  stepMultiplierPct?: number;
 }): AdaptiveDelayState {
   const maxMult = Math.max(1.0, params.maxMultiplier ?? 3.0);
   const decayEvery = Math.max(10, Math.floor(params.decayEveryCleanOps ?? 50));
+  const stepPct = Math.max(5, Math.min(100, Math.round(params.stepMultiplierPct ?? 30)));
+  const stepFactor = 1 + stepPct / 100;
   const cur = Number.isFinite(params.currentMultiplier) && params.currentMultiplier >= 1.0 ? params.currentMultiplier : 1.0;
   const clean = Math.max(0, Math.floor(params.cleanOpsSinceFlood || 0));
 
   if (params.event === 'flood') {
-    const next = Math.min(maxMult, Math.round(cur * 1.3 * 100) / 100);
+    const next = Math.min(maxMult, Math.round(cur * stepFactor * 100) / 100);
     return {
       multiplier: next,
       cleanOpsSinceFlood: 0,
       changed: next !== cur,
-      reasonAr: next >= maxMult ? `وصل معامل التأخير للحد الأقصى (${maxMult.toFixed(2)}×)` : `تم رفع معامل التأخير +30% إلى ${next.toFixed(2)}× بعد FloodWait`,
+      reasonAr: next >= maxMult ? `وصل معامل التأخير للحد الأقصى (${maxMult.toFixed(2)}×)` : `تم رفع معامل التأخير +${stepPct}% إلى ${next.toFixed(2)}× بعد FloodWait`,
     };
   }
 
   const nextClean = clean + 1;
   if (nextClean >= decayEvery) {
     if (cur > 1.0) {
-      const decayed = Math.max(1.0, Math.round((cur / 1.3) * 100) / 100);
+      const decayed = Math.max(1.0, Math.round((cur / stepFactor) * 100) / 100);
       return {
         multiplier: decayed,
         cleanOpsSinceFlood: 0,
@@ -1154,6 +1157,26 @@ export function computeAdaptiveDelayState(params: {
   };
 }
 
+export interface ScoreWeightsConfig {
+  health: number;
+  quota: number;
+  age: number;
+  recency: number;
+  membership: number;
+  ageSaturationDays: number;
+  recencySaturationHours: number;
+}
+
+export const DEFAULT_SCORE_WEIGHTS: ScoreWeightsConfig = {
+  health: 30,
+  quota: 25,
+  age: 20,
+  recency: 15,
+  membership: 10,
+  ageSaturationDays: 365,
+  recencySaturationHours: 6,
+};
+
 export interface ScoreableInviteAccount {
   id: string;
   phone?: string;
@@ -1168,11 +1191,11 @@ export interface ScoreableInviteAccount {
 }
 
 export interface AccountScoreBreakdown {
-  health: number; // 0..30 (30%)
-  quota: number; // 0..25 (25%)
-  age: number; // 0..20 (20%)
-  recency: number; // 0..15 (15%)
-  membership: number; // 0..10 (10%)
+  health: number; // 0..weight
+  quota: number; // 0..weight
+  age: number; // 0..weight
+  recency: number; // 0..weight
+  membership: number; // 0..weight
 }
 
 export interface ScoredInviteAccount<T extends ScoreableInviteAccount = ScoreableInviteAccount> {
@@ -1182,34 +1205,41 @@ export interface ScoredInviteAccount<T extends ScoreableInviteAccount = Scoreabl
 }
 
 /**
- * D6 (4.1): 5-Weight Account Scoring Engine:
+ * D6 (4.1): 5-Weight Account Scoring Engine (customizable weights, defaults 30/25/20/15/10):
  * Health 30% | Remaining Quota 25% | Age 20% | Recency (rest time) 15% | Group Membership 10%
  */
 export function scoreAccountForInvite<T extends ScoreableInviteAccount>(
   account: T,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  weights?: Partial<ScoreWeightsConfig>
 ): ScoredInviteAccount<T> {
+  const wHealth = Math.max(0, Math.min(100, Number(weights?.health ?? DEFAULT_SCORE_WEIGHTS.health)));
+  const wQuota = Math.max(0, Math.min(100, Number(weights?.quota ?? DEFAULT_SCORE_WEIGHTS.quota)));
+  const wAge = Math.max(0, Math.min(100, Number(weights?.age ?? DEFAULT_SCORE_WEIGHTS.age)));
+  const wRecency = Math.max(0, Math.min(100, Number(weights?.recency ?? DEFAULT_SCORE_WEIGHTS.recency)));
+  const wMembership = Math.max(0, Math.min(100, Number(weights?.membership ?? DEFAULT_SCORE_WEIGHTS.membership)));
+  const ageSatDays = Math.max(1, Math.min(3650, Number(weights?.ageSaturationDays ?? DEFAULT_SCORE_WEIGHTS.ageSaturationDays)));
+  const recencySatHours = Math.max(0.5, Math.min(168, Number(weights?.recencySaturationHours ?? DEFAULT_SCORE_WEIGHTS.recencySaturationHours)));
+
   const healthNorm = Math.max(0, Math.min(100, Number(account.healthScore || 0))) / 100;
-  const health = Math.round(healthNorm * 30 * 10) / 10;
+  const health = Math.round(healthNorm * wHealth * 10) / 10;
 
   const cap = Math.max(1, Number(account.effectiveDailyCap || 1));
   const rem = Math.max(0, cap - Math.max(0, Number(account.dailyAddsUsed || 0)));
   const quotaNorm = Math.min(1, rem / cap);
-  const quota = Math.round(quotaNorm * 25 * 10) / 10;
+  const quota = Math.round(quotaNorm * wQuota * 10) / 10;
 
-  // Age saturates at 365 days
-  const ageNorm = Math.max(0, Math.min(1, Number(account.ageDays || 0) / 365));
-  const age = Math.round(ageNorm * 20 * 10) / 10;
+  const ageNorm = Math.max(0, Math.min(1, Number(account.ageDays || 0) / ageSatDays));
+  const age = Math.round(ageNorm * wAge * 10) / 10;
 
-  // Recency: longer rest since last op = higher score; saturates at 6 hours
   let recencyNorm = 1;
   if (account.lastUsedAtMs && account.lastUsedAtMs > 0) {
     const idleMs = Math.max(0, nowMs - account.lastUsedAtMs);
-    recencyNorm = Math.min(1, idleMs / (6 * 3600 * 1000));
+    recencyNorm = Math.min(1, idleMs / (recencySatHours * 3600 * 1000));
   }
-  const recency = Math.round(recencyNorm * 15 * 10) / 10;
+  const recency = Math.round(recencyNorm * wRecency * 10) / 10;
 
-  const membership = account.isMemberOfTargetGroup ? 10 : 0;
+  const membership = account.isMemberOfTargetGroup ? wMembership : 0;
 
   const score = Math.round((health + quota + age + recency + membership) * 10) / 10;
   return {
@@ -1234,12 +1264,12 @@ export interface DistributedAccountAllocation<T extends ScoreableInviteAccount =
 export function autoSelectAndDistributeAccounts<T extends ScoreableInviteAccount>(
   accounts: T[],
   targetCount: number,
-  options?: { maxAccounts?: number; nowMs?: number }
+  options?: { maxAccounts?: number; nowMs?: number; scoreWeights?: Partial<ScoreWeightsConfig> }
 ): DistributedAccountAllocation<T>[] {
   const nowMs = options?.nowMs ?? Date.now();
   const candidates = accounts
     .filter((a) => a.eligible !== false && a.effectiveDailyCap > a.dailyAddsUsed)
-    .map((a) => scoreAccountForInvite(a, nowMs))
+    .map((a) => scoreAccountForInvite(a, nowMs, options?.scoreWeights))
     .sort((a, b) => b.score - a.score);
 
   const limited = options?.maxAccounts && options.maxAccounts > 0 ? candidates.slice(0, options.maxAccounts) : candidates;
@@ -1414,7 +1444,7 @@ export function buildAdderAnalytics(rows: Array<Record<string, unknown>>): Adder
 // ============================================================================
 
 export type RotationProfileId = 'conservative' | 'balanced' | 'intensive' | 'custom';
-export type TimingProfileId = 'stealth' | 'normal' | 'fast' | 'burst' | 'random_human';
+export type TimingProfileId = 'stealth' | 'normal' | 'fast' | 'burst' | 'random_human' | 'custom';
 
 export interface RotationProfileSpec {
   id: RotationProfileId;
@@ -1497,7 +1527,7 @@ export function evaluateDutyCycle(params: {
       bypassed: true,
       restingCount: 0,
       workingCount: count,
-      warningAr: `تم تجاوز دورة الراحة (30%) تلقائياً لأن عدد الحسابات النشطة (${count}) أقل من ${minSize}.`,
+      warningAr: `تم تجاوز دورة الراحة (${Math.round(ratio * 100)}%) تلقائياً لأن عدد الحسابات النشطة (${count}) أقل من ${minSize}.`,
     };
   }
   const restingCount = Math.max(1, Math.round(count * ratio));
@@ -1518,6 +1548,8 @@ export function sampleTimingDelayMs(params: {
   maxSec?: number;
   rng?: () => number;
   microPauseChance?: number;
+  microPauseChancePct?: number;
+  microPauseBonusSec?: number;
 }): number {
   const rand = params.rng ?? Math.random;
   const r1 = Math.max(0, Math.min(0.999999, rand()));
@@ -1525,29 +1557,29 @@ export function sampleTimingDelayMs(params: {
 
   let lo = params.minSec ?? 45;
   let hi = params.maxSec ?? 95;
-  let microPauseChance = params.microPauseChance ?? 0.12;
-  let microPauseBonusSec = 25;
+  let microPauseChance = params.microPauseChance ?? (params.microPauseChancePct !== undefined ? Math.max(0, Math.min(100, params.microPauseChancePct)) / 100 : 0.12);
+  let microPauseBonusSec = params.microPauseBonusSec ?? 25;
 
   if (params.profile === 'stealth') {
     lo = params.minSec ?? 110;
     hi = params.maxSec ?? 220;
-    microPauseChance = 0.25;
-    microPauseBonusSec = 60;
+    if (params.microPauseChance === undefined && params.microPauseChancePct === undefined) microPauseChance = 0.25;
+    if (params.microPauseBonusSec === undefined) microPauseBonusSec = 60;
   } else if (params.profile === 'fast') {
     lo = params.minSec ?? 15;
     hi = params.maxSec ?? 35;
-    microPauseChance = 0.05;
-    microPauseBonusSec = 10;
+    if (params.microPauseChance === undefined && params.microPauseChancePct === undefined) microPauseChance = 0.05;
+    if (params.microPauseBonusSec === undefined) microPauseBonusSec = 10;
   } else if (params.profile === 'burst') {
     lo = params.minSec ?? 8;
     hi = params.maxSec ?? 20;
-    microPauseChance = 0.35;
-    microPauseBonusSec = 75;
+    if (params.microPauseChance === undefined && params.microPauseChancePct === undefined) microPauseChance = 0.35;
+    if (params.microPauseBonusSec === undefined) microPauseBonusSec = 75;
   } else if (params.profile === 'random_human') {
     lo = params.minSec ?? 30;
     hi = params.maxSec ?? 140;
-    microPauseChance = 0.2;
-    microPauseBonusSec = 45;
+    if (params.microPauseChance === undefined && params.microPauseChancePct === undefined) microPauseChance = 0.2;
+    if (params.microPauseBonusSec === undefined) microPauseBonusSec = 45;
   }
 
   const safeLo = Math.max(1, Math.min(lo, hi));

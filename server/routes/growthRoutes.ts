@@ -444,6 +444,13 @@ export function createGrowthRouter(): Router {
       waveRestMinutes,
       batchSize,
       scheduledStartIso,
+      scheduledEndIso,
+      minTrustThreshold,
+      operationTimeoutSec,
+      adaptiveStepPct,
+      adaptiveMaxMultiplier,
+      adaptiveDecayCleanOps,
+      scoreWeights,
       sourceLabel = '',
       bypassTrustGate = false,
     } = (req.body ?? {}) as Record<string, unknown>;
@@ -532,6 +539,12 @@ export function createGrowthRouter(): Router {
     }
 
     const scheduledStartAt = scheduledStartIso ? new Date(String(scheduledStartIso)).getTime() : 0;
+    const scheduledEndAt = scheduledEndIso ? new Date(String(scheduledEndIso)).getTime() : 0;
+    const resolvedTrustGate = bypassTrustGate
+      ? 0
+      : minTrustThreshold !== undefined && Number.isFinite(Number(minTrustThreshold))
+      ? Math.max(0, Math.min(100, Math.round(Number(minTrustThreshold))))
+      : settings.minHealthScore;
     const isDmMode = resolvedMethod === 'dm_with_link';
     const cfg: CampaignTaskConfig = {
       kind: isDmMode ? 'dm_outreach' : 'group_add',
@@ -544,7 +557,7 @@ export function createGrowthRouter(): Router {
       cursorIndex: 0,
       workerIndex: 0,
       nextRunAt: Date.now() + 1500,
-      minTrustThreshold: bypassTrustGate ? 0 : settings.minHealthScore,
+      minTrustThreshold: resolvedTrustGate,
       addedCount: 0,
       privacyFallbackCount: 0,
       skippedCount: 0,
@@ -559,6 +572,27 @@ export function createGrowthRouter(): Router {
       dmFallbackOnPrivacy: Boolean(dmFallbackOnPrivacy),
       skipPreviouslyFailed: Boolean(effFilters.skipPreviouslyFailed),
       scheduledStartAt: scheduledStartAt > Date.now() ? scheduledStartAt : undefined,
+      scheduledEndAt: scheduledEndAt > Date.now() ? scheduledEndAt : undefined,
+      operationTimeoutSec:
+        operationTimeoutSec !== undefined && Number.isFinite(Number(operationTimeoutSec))
+          ? Math.max(5, Math.min(180, Math.round(Number(operationTimeoutSec))))
+          : undefined,
+      adaptiveStepPct:
+        adaptiveStepPct !== undefined && Number.isFinite(Number(adaptiveStepPct))
+          ? Math.max(5, Math.min(100, Math.round(Number(adaptiveStepPct))))
+          : undefined,
+      adaptiveMaxMultiplier:
+        adaptiveMaxMultiplier !== undefined && Number.isFinite(Number(adaptiveMaxMultiplier))
+          ? Math.max(1.0, Math.min(10.0, Number(adaptiveMaxMultiplier)))
+          : undefined,
+      adaptiveDecayCleanOps:
+        adaptiveDecayCleanOps !== undefined && Number.isFinite(Number(adaptiveDecayCleanOps))
+          ? Math.max(10, Math.min(500, Math.round(Number(adaptiveDecayCleanOps))))
+          : undefined,
+      scoreWeights:
+        scoreWeights && typeof scoreWeights === 'object'
+          ? (scoreWeights as CampaignTaskConfig['scoreWeights'])
+          : undefined,
       targetRegionCode: String(targetRegionCode || '').trim() || undefined,
       sourceLabel: String(sourceLabel || sourceMode || 'دعوة مباشرة'),
       inviteMethod: resolvedMethod,
@@ -679,10 +713,11 @@ export function createGrowthRouter(): Router {
 
   // ---------------- D5 & D6: 5-Weight Account Scoring & Smart Distribution ----------------
   router.post('/accounts/score', (req, res) => {
-    const { targetCount = 25, maxAccounts = 0, targetGroup = '' } = (req.body ?? {}) as {
+    const { targetCount = 25, maxAccounts = 0, targetGroup = '', scoreWeights } = (req.body ?? {}) as {
       targetCount?: number;
       maxAccounts?: number;
       targetGroup?: string;
+      scoreWeights?: Partial<import('../../src/engine/growthLogic').ScoreWeightsConfig>;
     };
     const settings = growthRepo.getSettings();
     const accounts = listAccounts(false);
@@ -735,9 +770,10 @@ export function createGrowthRouter(): Router {
       };
     });
 
-    const ranked = scoreInputs.map((x) => scoreAccountForInvite(x)).sort((a, b) => b.score - a.score);
+    const ranked = scoreInputs.map((x) => scoreAccountForInvite(x, Date.now(), scoreWeights)).sort((a, b) => b.score - a.score);
     const distributed = autoSelectAndDistributeAccounts(scoreInputs, targetCount, {
       maxAccounts: maxAccounts > 0 ? maxAccounts : undefined,
+      scoreWeights,
     });
     return res.json({ ranked, distributed });
   });
@@ -1564,10 +1600,28 @@ export function createGrowthRouter(): Router {
   router.put('/rotation/config', (req, res) => {
     const cur = getRotationConfig();
     const body = (req.body ?? {}) as Partial<RotationRuntimeConfig>;
+    const customMin = Math.max(5, Math.min(600, Math.round(Number(body.customMinDelaySec ?? cur.customMinDelaySec ?? 45))));
+    const customMax = Math.max(customMin + 1, Math.min(1200, Math.round(Number(body.customMaxDelaySec ?? cur.customMaxDelaySec ?? 95))));
     const next: RotationRuntimeConfig = {
       ...cur,
       ...body,
       dutyCycleRestRatio: Math.max(0.1, Math.min(0.5, Number(body.dutyCycleRestRatio ?? cur.dutyCycleRestRatio))),
+      dutyCycleMinFleetSize: Math.max(2, Math.min(50, Math.round(Number(body.dutyCycleMinFleetSize ?? cur.dutyCycleMinFleetSize ?? 4)))),
+      forcedSwitchRestMinutes: Math.max(1, Math.min(240, Math.round(Number(body.forcedSwitchRestMinutes ?? cur.forcedSwitchRestMinutes ?? 10)))),
+      deadStallThresholdMinutes: Math.max(1, Math.min(240, Math.round(Number(body.deadStallThresholdMinutes ?? cur.deadStallThresholdMinutes ?? 15)))),
+      customMinDelaySec: customMin,
+      customMaxDelaySec: customMax,
+      customForceSwitchOps: Math.max(0, Math.min(100, Math.round(Number(body.customForceSwitchOps ?? cur.customForceSwitchOps ?? 5)))),
+      microPauseChancePct: Math.max(0, Math.min(100, Math.round(Number(body.microPauseChancePct ?? cur.microPauseChancePct ?? 12)))),
+      microPauseBonusSec: Math.max(0, Math.min(300, Math.round(Number(body.microPauseBonusSec ?? cur.microPauseBonusSec ?? 25)))),
+      minHealthScoreOverride:
+        body.minHealthScoreOverride !== undefined && Number.isFinite(Number(body.minHealthScoreOverride))
+          ? Math.max(0, Math.min(100, Math.round(Number(body.minHealthScoreOverride))))
+          : cur.minHealthScoreOverride,
+      minAgeDaysOverride:
+        body.minAgeDaysOverride !== undefined && Number.isFinite(Number(body.minAgeDaysOverride))
+          ? Math.max(0, Math.min(365, Math.round(Number(body.minAgeDaysOverride))))
+          : cur.minAgeDaysOverride,
       exclusionRules: {
         ...cur.exclusionRules,
         ...(body.exclusionRules ?? {}),
@@ -1613,7 +1667,10 @@ export function createGrowthRouter(): Router {
           excludedReason: meta.excluded_reason || '',
         },
         cfg.exclusionRules,
-        { minHealthScore: settings.minHealthScore, minAgeDays: settings.minAccountAgeDays }
+        {
+          minHealthScore: cfg.minHealthScoreOverride ?? settings.minHealthScore,
+          minAgeDays: cfg.minAgeDaysOverride ?? settings.minAccountAgeDays,
+        }
       );
       return {
         id: a.id,
@@ -1645,7 +1702,7 @@ export function createGrowthRouter(): Router {
     const dutyCycle = evaluateDutyCycle({
       activeAccountCount: activeQueue.filter((i) => i.hasConnectedSession).length,
       restRatio: cfg.dutyCycleRestRatio,
-      minFleetSize: 4,
+      minFleetSize: Math.max(2, Math.min(50, Math.round(Number(cfg.dutyCycleMinFleetSize ?? 4)))),
     });
     const resetCountdown = computeNextResetCountdown(now, cfg.timezone || 'UTC');
 
@@ -1675,9 +1732,10 @@ export function createGrowthRouter(): Router {
 
   router.post('/rotation/queue/:accountId/action', (req, res) => {
     const accountId = req.params.accountId;
-    const { action, reason = '' } = (req.body ?? {}) as {
+    const { action, reason = '', pauseMinutes } = (req.body ?? {}) as {
       action?: 'promote' | 'skip' | 'pause' | 'resume' | 'exclude' | 'reintegrate';
       reason?: string;
+      pauseMinutes?: number;
     };
     const metaList = growthRepo.listAccountMeta();
     const accounts = listAccounts(false);
@@ -1700,11 +1758,20 @@ export function createGrowthRouter(): Router {
       return res.json({ ok: true, action });
     }
     if (action === 'pause') {
-      growthRepo.upsertAccountMeta(accountId, { paused_in_growth: 1 });
-      return res.json({ ok: true, action });
+      const pm = pauseMinutes !== undefined && Number.isFinite(Number(pauseMinutes)) && Number(pauseMinutes) > 0
+        ? Math.max(1, Math.min(1440, Math.round(Number(pauseMinutes))))
+        : 0;
+      if (pm > 0) {
+        growthRepo.upsertAccountMeta(accountId, {
+          duty_rest_until: new Date(Date.now() + pm * 60 * 1000).toISOString(),
+        });
+      } else {
+        growthRepo.upsertAccountMeta(accountId, { paused_in_growth: 1 });
+      }
+      return res.json({ ok: true, action, pauseMinutes: pm || undefined });
     }
     if (action === 'resume') {
-      growthRepo.upsertAccountMeta(accountId, { paused_in_growth: 0 });
+      growthRepo.upsertAccountMeta(accountId, { paused_in_growth: 0, duty_rest_until: null });
       return res.json({ ok: true, action });
     }
     if (action === 'exclude') {
@@ -1751,8 +1818,10 @@ export function createGrowthRouter(): Router {
   });
 
   router.get('/rotation/stall-check', (_req, res) => {
-    const stalled = detectDeadStalledTasks(listTasks(true), Date.now());
-    return res.json({ stalled, checkedAt: new Date().toISOString() });
+    const cfg = getRotationConfig();
+    const stallMs = Math.max(1, Math.min(240, Math.round(Number(cfg.deadStallThresholdMinutes ?? 15)))) * 60 * 1000;
+    const stalled = detectDeadStalledTasks(listTasks(true), Date.now(), stallMs);
+    return res.json({ stalled, thresholdMinutes: Math.round(stallMs / 60000), checkedAt: new Date().toISOString() });
   });
 
   return router;

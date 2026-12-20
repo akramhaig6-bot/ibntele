@@ -1500,7 +1500,12 @@ app.get('/api/warmer/plans', (_req, res) => {
 
 app.post('/api/warmer/plans', (req, res) => {
   try {
-    const { accountIds, planType } = req.body as { accountIds?: string[]; planType?: WarmingPlanType };
+    const { accountIds, planType, customTotalDays, cooldownHours } = req.body as {
+      accountIds?: string[];
+      planType?: WarmingPlanType;
+      customTotalDays?: number;
+      cooldownHours?: number;
+    };
     const validPlans: WarmingPlanType[] = ['14d', '21d', '30d'];
     if (!planType || !validPlans.includes(planType)) {
       return res.status(400).json({ error: 'اختر مدة خطة صالحة (14d أو 21d أو 30d).' });
@@ -1512,15 +1517,24 @@ app.post('/api/warmer/plans', (req, res) => {
     for (const rawId of accountIds.slice(0, 50)) {
       const acc = getAccountById(String(rawId), false);
       if (!acc) continue;
-      created.push(upsertWarmingPlan(acc.id, planType, { currentDay: 1, lastExecutedAt: null, isCompleted: false }));
+      created.push(
+        upsertWarmingPlan(acc.id, planType, {
+          currentDay: 1,
+          lastExecutedAt: null,
+          isCompleted: false,
+          customTotalDays: customTotalDays !== undefined ? Number(customTotalDays) : undefined,
+          cooldownHours: cooldownHours !== undefined ? Number(cooldownHours) : undefined,
+        })
+      );
     }
     if (created.length === 0) {
       return res.status(404).json({ error: 'لم يتم العثور على أي حساب صالح من الحسابات المحددة.' });
     }
+    const daysLabel = created[0]?.totalDays ?? planType;
     appendLogEntry(
       'System',
       created.length === 1 ? created[0].accountId : `${created.length} حسابات`,
-      `تفعيل خطة تسخين متدرجة (${planType}) لـ ${created.length} حساب`,
+      `تفعيل خطة تسخين متدرجة (${daysLabel} يوم / فاصل ${created[0]?.cooldownHours ?? 23}س) لـ ${created.length} حساب`,
       'success'
     );
     res.json({ plans: created, state: getFullClientState() });
@@ -2098,16 +2112,19 @@ app.post('/api/scraper/extract', async (req, res) => {
 // Phase 3: Multi-Target & Multi-Account Batch Join/Leave (API-102)
 app.post('/api/scraper/batch-join', async (req, res) => {
   try {
-    const { accountIds, rawTargets, action, delayMs } = req.body as {
+    const { accountIds, rawTargets, action, delayMs, maxDelayMs, maxTargets } = req.body as {
       accountIds?: string[];
       rawTargets?: string;
       action?: 'join' | 'leave';
       delayMs?: number;
+      maxDelayMs?: number;
+      maxTargets?: number;
     };
     if (!Array.isArray(accountIds) || accountIds.length === 0) {
       return res.status(400).json({ error: 'يرجى تحديد حساب واحد متصل على الأقل.' });
     }
-    const targets = parseBatchChatTargets(rawTargets || '');
+    const targetCap = Math.max(1, Math.min(100, Math.round(Number(maxTargets ?? 25))));
+    const targets = parseBatchChatTargets(rawTargets || '', targetCap);
     if (targets.length === 0) {
       return res.status(400).json({ error: 'أدخل رابط دعوة أو معرف قناة/مجموعة واحد على الأقل.' });
     }
@@ -2117,6 +2134,8 @@ app.post('/api/scraper/batch-join', async (req, res) => {
       targets,
       action: op,
       delayMs,
+      maxDelayMs,
+      maxTargets: targetCap,
     });
     res.json({ ...summary, targetsCount: targets.length, state: getFullClientState() });
   } catch (err) {

@@ -82,6 +82,16 @@ export interface RotationRuntimeConfig {
   timingProfile: TimingProfileId;
   dutyCycleEnabled: boolean;
   dutyCycleRestRatio: number;
+  dutyCycleMinFleetSize?: number;
+  forcedSwitchRestMinutes?: number;
+  deadStallThresholdMinutes?: number;
+  customMinDelaySec?: number;
+  customMaxDelaySec?: number;
+  customForceSwitchOps?: number;
+  microPauseChancePct?: number;
+  microPauseBonusSec?: number;
+  minHealthScoreOverride?: number;
+  minAgeDaysOverride?: number;
   timezone: string;
   exclusionRules: RotationExclusionRules;
   notificationSettings: RotationNotificationSettings;
@@ -92,6 +102,14 @@ export const DEFAULT_ROTATION_RUNTIME_CONFIG: RotationRuntimeConfig = {
   timingProfile: 'normal',
   dutyCycleEnabled: true,
   dutyCycleRestRatio: 0.3,
+  dutyCycleMinFleetSize: 4,
+  forcedSwitchRestMinutes: 10,
+  deadStallThresholdMinutes: 15,
+  customMinDelaySec: 45,
+  customMaxDelaySec: 95,
+  customForceSwitchOps: 5,
+  microPauseChancePct: 12,
+  microPauseBonusSec: 25,
   timezone: 'UTC',
   exclusionRules: DEFAULT_ROTATION_EXCLUSION_RULES,
   notificationSettings: DEFAULT_ROTATION_NOTIFICATION_SETTINGS,
@@ -141,6 +159,13 @@ export interface CampaignTaskConfig {
   perLeadExcludedAccountIds?: Record<string, string[]>;
   // Section E extensions
   timingProfile?: TimingProfileId;
+  // Tunable inline overrides
+  scheduledEndAt?: number;
+  operationTimeoutSec?: number;
+  adaptiveStepPct?: number;
+  adaptiveMaxMultiplier?: number;
+  adaptiveDecayCleanOps?: number;
+  scoreWeights?: Partial<import('../src/engine/growthLogic').ScoreWeightsConfig>;
 }
 
 export interface BackgroundHooks {
@@ -192,7 +217,8 @@ export async function processCampaignTick(): Promise<void> {
     // E6: Dead-stall detector runs once per minute (excludes scheduled_sleep & waveRest)
     if (!killSwitch && now - lastStallCheckMs >= 60_000) {
       lastStallCheckMs = now;
-      const stalled = detectDeadStalledTasks(tasks, now);
+      const stallMs = Math.max(1, Math.min(240, Number(rotationCfg.deadStallThresholdMinutes ?? 15))) * 60 * 1000;
+      const stalled = detectDeadStalledTasks(tasks, now, stallMs);
       for (const s of stalled) {
         growthRepo.appendAudit({
           action: 'dead_stall_detected',
@@ -250,6 +276,16 @@ export async function processCampaignTick(): Promise<void> {
 
       if (task.status !== 'running') continue;
       if (cfg.scheduledStartAt && now < cfg.scheduledStartAt) continue;
+      if (cfg.scheduledEndAt && now >= cfg.scheduledEndAt) {
+        upsertTask({
+          ...task,
+          status: 'completed',
+          progress: Math.min(task.total, cfg.cursorIndex),
+          lastEvent: 'توقفت الحملة تلقائياً لبلوغ تاريخ/وقت النهاية المحدد.',
+          configJson: JSON.stringify(cfg),
+        });
+        continue;
+      }
       if (now < (cfg.nextRunAt || 0)) continue;
 
       const allLeads = listLeads();
@@ -516,13 +552,15 @@ export async function processCampaignTick(): Promise<void> {
         });
         return breaker !== 'open';
       });
-      // E1 (Decision #4): Conditional 30% Duty Cycle — active ONLY when fleet >= 4
+      // E1 (Decision #4): Conditional Duty Cycle — active ONLY when fleet >= dutyCycleMinFleetSize (default 4)
+      const minFleetSize = Math.max(2, Math.min(50, Math.round(Number(rotationCfg.dutyCycleMinFleetSize ?? 4))));
+      const restMinutes = Math.max(1, Math.min(240, Math.round(Number(rotationCfg.forcedSwitchRestMinutes ?? 10))));
       let dutyPool = connectedWorkers;
-      if (rotationCfg.dutyCycleEnabled && connectedWorkers.length >= 4) {
+      if (rotationCfg.dutyCycleEnabled && connectedWorkers.length >= minFleetSize) {
         const duty = evaluateDutyCycle({
           activeAccountCount: connectedWorkers.length,
           restRatio: rotationCfg.dutyCycleRestRatio,
-          minFleetSize: 4,
+          minFleetSize,
         });
         if (duty.active) {
           const notResting = connectedWorkers.filter((a) => {
@@ -541,9 +579,13 @@ export async function processCampaignTick(): Promise<void> {
       if (selectionPool.length === 0) selectionPool = dutyPool;
 
       // D3 (3.5) & D10: Forced switch after opsSinceLastSwitch threshold or manual force_switch
+      const effectiveForceSwitchOps =
+        (cfg.forceSwitchAfterOps ?? 0) > 0
+          ? (cfg.forceSwitchAfterOps ?? 0)
+          : Math.max(0, Math.floor(Number(rotationCfg.customForceSwitchOps ?? 0)));
       const forcedByThreshold = shouldForceAccountSwitch({
         opsSinceLastSwitch: cfg.opsSinceLastSwitch ?? 0,
-        threshold: cfg.forceSwitchAfterOps ?? 0,
+        threshold: effectiveForceSwitchOps,
         eligibleAccountCount: selectionPool.length,
       });
       const onceExcluded = new Set<string>(cfg.excludedAccountIdsOnce ?? []);
@@ -554,7 +596,7 @@ export async function processCampaignTick(): Promise<void> {
         if (altPool.length > 0) {
           selectionPool = altPool;
           if (forcedByThreshold) {
-            const switchMsg = `تبديل إجباري للحساب بعد ${cfg.opsSinceLastSwitch} عملية متتالية (العتبة: ${cfg.forceSwitchAfterOps}).`;
+            const switchMsg = `تبديل إجباري للحساب بعد ${cfg.opsSinceLastSwitch} عملية متتالية (العتبة: ${effectiveForceSwitchOps}).`;
             growthRepo.appendAudit({
               actorAccountId: cfg.lastWorkerId ?? undefined,
               destinationHandle: cfg.targetGroup || '',
@@ -569,17 +611,17 @@ export async function processCampaignTick(): Promise<void> {
               message: switchMsg,
               entityId: task.id,
             });
-            // E1: Place switched-out account on brief duty rest when fleet >= 4
-            if (rotationCfg.dutyCycleEnabled && connectedWorkers.length >= 4 && cfg.lastWorkerId) {
+            // E1: Place switched-out account on duty rest when fleet >= minFleetSize
+            if (rotationCfg.dutyCycleEnabled && connectedWorkers.length >= minFleetSize && cfg.lastWorkerId) {
               growthRepo.upsertAccountMeta(cfg.lastWorkerId, {
                 last_switch_at: new Date(now).toISOString(),
-                duty_rest_until: new Date(now + 10 * 60 * 1000).toISOString(),
+                duty_rest_until: new Date(now + restMinutes * 60 * 1000).toISOString(),
               });
               maybeNotifyRotation('onDutyCycleRest', rotationCfg.notificationSettings, {
                 eventType: 'rotation.duty_rest',
                 severity: 'info',
                 title: 'دخول حساب في استراحة Duty Cycle',
-                message: `أُدخل الحساب السابق في راحة مؤقتة (10 دقائق) ضمن دورة 30%.`,
+                message: `أُدخل الحساب السابق في راحة مؤقتة (${restMinutes} دقيقة) ضمن دورة ${Math.round(rotationCfg.dutyCycleRestRatio * 100)}%.`,
                 entityId: cfg.lastWorkerId,
               });
             }
@@ -622,11 +664,14 @@ export async function processCampaignTick(): Promise<void> {
       const activeTimingProfile: TimingProfileId = cfg.timingProfile ?? rotationCfg.timingProfile ?? 'normal';
       const baseCooldownMs = sampleTimingDelayMs({
         profile: activeTimingProfile,
-        minSec: pMin,
-        maxSec: pMax,
+        minSec: activeTimingProfile === 'custom' && rotationCfg.customMinDelaySec ? rotationCfg.customMinDelaySec : pMin,
+        maxSec: activeTimingProfile === 'custom' && rotationCfg.customMaxDelaySec ? rotationCfg.customMaxDelaySec : pMax,
+        microPauseChancePct: rotationCfg.microPauseChancePct,
+        microPauseBonusSec: rotationCfg.microPauseBonusSec,
       });
-      // D4: Adaptive delay multiplier (FloodWait +30%, cap 3.0x, decay after 50 clean ops) + D10 user speed multiplier
-      const adaptiveMult = Math.max(1.0, Math.min(3.0, Number(cfg.adaptiveDelayMultiplier ?? 1.0)));
+      // D4: Adaptive delay multiplier + D10 user speed multiplier
+      const cfgMaxMult = Math.max(1.0, Math.min(10.0, Number(cfg.adaptiveMaxMultiplier ?? 3.0)));
+      const adaptiveMult = Math.max(1.0, Math.min(cfgMaxMult, Number(cfg.adaptiveDelayMultiplier ?? 1.0)));
       const userSpeedMult = Math.max(0.5, Math.min(3.0, Number(cfg.speedMultiplier ?? 1.0)));
       const cooldownMs = Math.round(baseCooldownMs * adaptiveMult * userSpeedMult);
 
@@ -677,6 +722,7 @@ export async function processCampaignTick(): Promise<void> {
           const isBasicGroup = String(activeDestMatch?.chat_type ?? '') === 'basic_group';
           const countBefore = activeDestMatch ? Number(activeDestMatch.member_count ?? 0) : undefined;
           // E5 (Conflict #13): 30s latency switch timeout — marks deferred and switches worker without skipping target
+          const opTimeoutSec = Math.max(5, Math.min(180, Math.round(Number(cfg.operationTimeoutSec ?? 30))));
           let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
           let timedOut = false;
           let result: Awaited<ReturnType<typeof inviteSingleLeadToGroup>>;
@@ -693,8 +739,8 @@ export async function processCampaignTick(): Promise<void> {
               new Promise<never>((_, reject) => {
                 timeoutHandle = setTimeout(() => {
                   timedOut = true;
-                  reject(new Error('LATENCY_TIMEOUT_30S'));
-                }, 30_000);
+                  reject(new Error(`LATENCY_TIMEOUT_${opTimeoutSec}S`));
+                }, opTimeoutSec * 1000);
               }),
             ]);
           } catch (raceErr) {
@@ -714,7 +760,7 @@ export async function processCampaignTick(): Promise<void> {
                 sourceList: cfg.sourceLabel || targetLead.sourceGroup || 'عام',
                 status: 'deferred',
                 errorCode: 'SoftFailError',
-                reasonAr: 'تأخر استجابة الشبكة (أكثر من 30 ثانية) — أُجّل الهدف وتم تبديل الحساب دون تخطٍ دائم.',
+                reasonAr: `تأخر استجابة الشبكة (أكثر من ${opTimeoutSec} ثانية) — أُجّل الهدف وتم تبديل الحساب دون تخطٍ دائم.`,
               });
               growthRepo.appendAudit({
                 actorAccountId: worker.id,
@@ -724,12 +770,12 @@ export async function processCampaignTick(): Promise<void> {
                 destinationHandle: cfg.targetGroup,
                 action: 'latency_timeout',
                 outcome: 'deferred',
-                detailsAr: 'تجاوز 30 ثانية — تم التأجيل وتبديل الحساب العامل.',
+                detailsAr: `تجاوز ${opTimeoutSec} ثانية — تم التأجيل وتبديل الحساب العامل.`,
               });
               upsertTask({
                 ...task,
                 activeAccountPhone: worker.phone,
-                lastEvent: `تبديل تلقائي بسبب تأخر الاستجابة (>30ث): أُجّل ${targetLead.displayName} دون تخطٍ دائم.`,
+                lastEvent: `تبديل تلقائي بسبب تأخر الاستجابة (>${opTimeoutSec}ث): أُجّل ${targetLead.displayName} دون تخطٍ دائم.`,
                 configJson: JSON.stringify(cfg),
               });
               continue;
@@ -757,6 +803,9 @@ export async function processCampaignTick(): Promise<void> {
             currentMultiplier: cfg.adaptiveDelayMultiplier ?? 1.0,
             cleanOpsSinceFlood: cfg.cleanOpsSinceFlood ?? 0,
             event: 'clean',
+            maxMultiplier: cfg.adaptiveMaxMultiplier ?? 3.0,
+            decayEveryCleanOps: cfg.adaptiveDecayCleanOps ?? 50,
+            stepMultiplierPct: cfg.adaptiveStepPct ?? 30,
           });
           cfg.adaptiveDelayMultiplier = cleanDelay.multiplier;
           cfg.cleanOpsSinceFlood = cleanDelay.cleanOpsSinceFlood;
@@ -910,6 +959,9 @@ export async function processCampaignTick(): Promise<void> {
             currentMultiplier: cfg.adaptiveDelayMultiplier ?? 1.0,
             cleanOpsSinceFlood: cfg.cleanOpsSinceFlood ?? 0,
             event: 'flood',
+            maxMultiplier: cfg.adaptiveMaxMultiplier ?? 3.0,
+            decayEveryCleanOps: cfg.adaptiveDecayCleanOps ?? 50,
+            stepMultiplierPct: cfg.adaptiveStepPct ?? 30,
           });
           cfg.adaptiveDelayMultiplier = floodDelay.multiplier;
           cfg.cleanOpsSinceFlood = 0;
@@ -1151,7 +1203,7 @@ export async function processCampaignTick(): Promise<void> {
       }
 
       // Gradual Warming Plans daily progression (DB-21) + Auto-Graduation to Active
-      const duePlan = listWarmingPlans().find((p) => !p.isCompleted && isWarmingPlanDueForDay(p.lastExecutedAt, now));
+      const duePlan = listWarmingPlans().find((p) => !p.isCompleted && isWarmingPlanDueForDay(p.lastExecutedAt, now, p.cooldownHours ?? 23));
       if (duePlan) {
         const planAccount = listAccounts(false).find((a) => a.id === duePlan.accountId);
         if (planAccount?.hasConnectedSession && (planAccount.state === 'Active' || planAccount.state === 'Warming')) {

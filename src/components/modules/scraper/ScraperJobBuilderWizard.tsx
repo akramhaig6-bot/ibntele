@@ -69,6 +69,11 @@ export const ScraperJobBuilderWizard: React.FC<ScraperJobBuilderWizardProps> = (
   const [outputMode, setOutputMode] = useState<ScrapeOutputMode>('merged');
   const [sortOrder, setSortOrder] = useState<ScrapeSortOrder>('default');
   const [perUrlMinMsgs, setPerUrlMinMsgs] = useState<Record<string, number>>({});
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [fetchDelayMs, setFetchDelayMs] = useState(400);
+  const [maxRetries, setMaxRetries] = useState(2);
+  const [maxErrorsStopLimit, setMaxErrorsStopLimit] = useState(10);
   const [inviteChecks, setInviteChecks] = useState<InviteLinkCheckResult[]>([]);
   const [checkingInvites, setCheckingInvites] = useState(false);
 
@@ -137,7 +142,7 @@ export const ScraperJobBuilderWizard: React.FC<ScraperJobBuilderWizardProps> = (
     targetCount: mode === 'my_dialogs' ? 1 : Math.max(1, parsedTargets.length),
     limitPerTarget: targetLimit,
     accountCount: Math.max(1, selectedAccountIds.length),
-    delayMs: 400,
+    delayMs: Math.max(100, Math.min(10000, fetchDelayMs || 400)),
   });
 
   const buildFilterPayload = () => {
@@ -168,6 +173,11 @@ export const ScraperJobBuilderWizard: React.FC<ScraperJobBuilderWizardProps> = (
       outputMode,
       sortOrder,
       perUrlFilters: Object.keys(perUrlFilters).length > 0 ? perUrlFilters : undefined,
+      dateFrom: dateFrom || undefined,
+      dateTo: dateTo || undefined,
+      fetchDelayMs: Math.max(100, Math.min(10000, fetchDelayMs || 400)),
+      maxRetries: Math.max(0, Math.min(10, maxRetries)),
+      maxErrorsStopLimit: Math.max(1, Math.min(100, maxErrorsStopLimit)),
     };
   };
 
@@ -561,6 +571,32 @@ export const ScraperJobBuilderWizard: React.FC<ScraperJobBuilderWizardProps> = (
               </button>
             ))}
           </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+            <div>
+              <label htmlFor="wizard-date-from" className="block text-xs font-semibold text-slate-700 mb-1">
+                تاريخ البداية (اختياري)
+              </label>
+              <input
+                id="wizard-date-from"
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm font-mono-tabular"
+              />
+            </div>
+            <div>
+              <label htmlFor="wizard-date-to" className="block text-xs font-semibold text-slate-700 mb-1">
+                تاريخ النهاية (اختياري)
+              </label>
+              <input
+                id="wizard-date-to"
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="w-full min-h-[42px] px-3 rounded-lg border border-slate-300 text-sm font-mono-tabular"
+              />
+            </div>
+          </div>
         </div>
       )}
 
@@ -568,19 +604,59 @@ export const ScraperJobBuilderWizard: React.FC<ScraperJobBuilderWizardProps> = (
       {step === 3 && (
         <div className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="wizard-limit" className="block text-xs font-semibold text-slate-700 mb-1.5">
-                الكمية المطلوبة لكل هدف (10 – 2000)
-              </label>
-              <input
-                id="wizard-limit"
-                type="number"
-                min={10}
-                max={2000}
-                value={targetLimit}
-                onChange={(e) => setTargetLimit(Math.max(10, Math.min(2000, Number(e.target.value) || 10)))}
-                className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono-tabular"
-              />
+            <div className="space-y-3">
+              <div>
+                <label htmlFor="wizard-limit" className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  الكمية المطلوبة لكل هدف (10 – 2000)
+                </label>
+                <input
+                  id="wizard-limit"
+                  type="number"
+                  min={10}
+                  max={2000}
+                  value={targetLimit}
+                  onChange={(e) => setTargetLimit(Math.max(10, Math.min(2000, Number(e.target.value) || 10)))}
+                  className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono-tabular"
+                />
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                <label className="space-y-1">
+                  <span className="text-slate-700 font-semibold">تأخير الطلب (ms)</span>
+                  <input
+                    id="wizard-delay-ms"
+                    type="number"
+                    min={100}
+                    max={10000}
+                    value={fetchDelayMs}
+                    onChange={(e) => setFetchDelayMs(Math.max(100, Math.min(10000, Number(e.target.value) || 400)))}
+                    className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 font-mono-tabular"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-700 font-semibold">المحاولات (0–10)</span>
+                  <input
+                    id="wizard-retries"
+                    type="number"
+                    min={0}
+                    max={10}
+                    value={maxRetries}
+                    onChange={(e) => setMaxRetries(Math.max(0, Math.min(10, Number(e.target.value) || 0)))}
+                    className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 font-mono-tabular"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-700 font-semibold">إيقاف بعد أخطاء (1–100)</span>
+                  <input
+                    id="wizard-stop-errors"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={maxErrorsStopLimit}
+                    onChange={(e) => setMaxErrorsStopLimit(Math.max(1, Math.min(100, Number(e.target.value) || 10)))}
+                    className="w-full min-h-[40px] px-2.5 rounded-lg border border-slate-300 font-mono-tabular"
+                  />
+                </label>
+              </div>
             </div>
             <div className="bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs space-y-1.5">
               <div className="font-bold text-slate-900">معاينة المدة والطلبات التقديرية</div>

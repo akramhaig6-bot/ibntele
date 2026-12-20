@@ -212,12 +212,18 @@ export function createOperationsRepository(deps: OperationsRepoDeps) {
       autoStopConsecutiveErrors: Number(row.auto_stop_consecutive_errors ?? DEFAULT_HEALTH_POLICY.autoStopConsecutiveErrors),
       autoStopFloodsPerHour: Number(row.auto_stop_floods_per_hour ?? DEFAULT_HEALTH_POLICY.autoStopFloodsPerHour),
       auditIntervalHours: Number(row.audit_interval_hours ?? DEFAULT_HEALTH_POLICY.auditIntervalHours),
+      bandFullMin: Number(row.band_full_min ?? DEFAULT_HEALTH_POLICY.bandFullMin ?? 80),
+      bandNoBulkMin: Number(row.band_no_bulk_min ?? DEFAULT_HEALTH_POLICY.bandNoBulkMin ?? 50),
+      bandNoJoinMin: Number(row.band_no_join_min ?? DEFAULT_HEALTH_POLICY.bandNoJoinMin ?? 25),
     };
   }
 
   function saveHealthPolicy(patch: Partial<HealthPolicyConfig>, workspaceId?: string): HealthPolicyConfig {
     const wid = ws(workspaceId);
     const cur = getHealthPolicy(wid);
+    const bandFullMin = Math.max(10, Math.min(100, Number(patch.bandFullMin ?? cur.bandFullMin ?? 80)));
+    const bandNoBulkMin = Math.max(5, Math.min(bandFullMin - 1, Number(patch.bandNoBulkMin ?? cur.bandNoBulkMin ?? 50)));
+    const bandNoJoinMin = Math.max(1, Math.min(bandNoBulkMin - 1, Number(patch.bandNoJoinMin ?? cur.bandNoJoinMin ?? 25)));
     const next: HealthPolicyConfig = {
       floodWaitDeduction: Math.max(0, Math.min(100, Number(patch.floodWaitDeduction ?? cur.floodWaitDeduction))),
       floodWaitCap: Math.max(0, Math.min(100, Number(patch.floodWaitCap ?? cur.floodWaitCap))),
@@ -231,13 +237,17 @@ export function createOperationsRepository(deps: OperationsRepoDeps) {
       autoStopConsecutiveErrors: Math.max(0, Math.min(100, Number(patch.autoStopConsecutiveErrors ?? cur.autoStopConsecutiveErrors))),
       autoStopFloodsPerHour: Math.max(0, Math.min(50, Number(patch.autoStopFloodsPerHour ?? cur.autoStopFloodsPerHour))),
       auditIntervalHours: Math.max(1, Math.min(72, Number(patch.auditIntervalHours ?? cur.auditIntervalHours))),
+      bandFullMin,
+      bandNoBulkMin,
+      bandNoJoinMin,
     };
     db.prepare(
       `INSERT INTO health_policies (
         workspace_id, flood_wait_deduction, flood_wait_cap, spam_report_deduction, spam_report_cap,
         failed_check_deduction, auth_key_error_deduction, clean_check_recovery, min_proportional_budget_pct,
-        auto_rewarm_threshold, auto_stop_consecutive_errors, auto_stop_floods_per_hour, audit_interval_hours, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        auto_rewarm_threshold, auto_stop_consecutive_errors, auto_stop_floods_per_hour, audit_interval_hours,
+        band_full_min, band_no_bulk_min, band_no_join_min, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
       ON CONFLICT(workspace_id) DO UPDATE SET
         flood_wait_deduction=excluded.flood_wait_deduction, flood_wait_cap=excluded.flood_wait_cap,
         spam_report_deduction=excluded.spam_report_deduction, spam_report_cap=excluded.spam_report_cap,
@@ -245,11 +255,13 @@ export function createOperationsRepository(deps: OperationsRepoDeps) {
         clean_check_recovery=excluded.clean_check_recovery, min_proportional_budget_pct=excluded.min_proportional_budget_pct,
         auto_rewarm_threshold=excluded.auto_rewarm_threshold, auto_stop_consecutive_errors=excluded.auto_stop_consecutive_errors,
         auto_stop_floods_per_hour=excluded.auto_stop_floods_per_hour, audit_interval_hours=excluded.audit_interval_hours,
+        band_full_min=excluded.band_full_min, band_no_bulk_min=excluded.band_no_bulk_min, band_no_join_min=excluded.band_no_join_min,
         updated_at=datetime('now')`
     ).run(
       wid, next.floodWaitDeduction, next.floodWaitCap, next.spamReportDeduction, next.spamReportCap,
       next.failedCheckDeduction, next.authKeyErrorDeduction, next.cleanCheckRecovery, next.minProportionalBudgetPct,
-      next.autoRewarmThreshold, next.autoStopConsecutiveErrors, next.autoStopFloodsPerHour, next.auditIntervalHours
+      next.autoRewarmThreshold, next.autoStopConsecutiveErrors, next.autoStopFloodsPerHour, next.auditIntervalHours,
+      next.bandFullMin ?? 80, next.bandNoBulkMin ?? 50, next.bandNoJoinMin ?? 25
     );
     notifyStateChanged();
     return next;

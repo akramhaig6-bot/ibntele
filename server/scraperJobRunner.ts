@@ -131,7 +131,14 @@ async function extractFromSingleTarget(params: {
   dbId: string | null;
 }): Promise<{ leads: AudienceLead[]; pageCapHit: boolean }> {
   const { accountId, target, job, ctrl, delayMs, maxLimit, dbId } = params;
-  const cutoffEpoch = timeWindowToCutoffEpoch(job.timeWindow as ScrapeTimeWindow);
+  const baseCutoff = timeWindowToCutoffEpoch(job.timeWindow as ScrapeTimeWindow);
+  const customFromEpoch = job.filters.dateFrom ? Math.floor(Date.parse(`${job.filters.dateFrom}T00:00:00Z`) / 1000) : NaN;
+  const customToEpoch = job.filters.dateTo ? Math.floor(Date.parse(`${job.filters.dateTo}T23:59:59Z`) / 1000) : NaN;
+  const cutoffEpoch =
+    Number.isFinite(customFromEpoch) && customFromEpoch > 0
+      ? (baseCutoff ? Math.max(baseCutoff, customFromEpoch) : customFromEpoch)
+      : baseCutoff;
+  const maxEpoch = Number.isFinite(customToEpoch) && customToEpoch > 0 ? customToEpoch : null;
   let pageCapHit = false;
 
   const result = await withAccountClient(accountId, async (client) => {
@@ -221,6 +228,7 @@ async function extractFromSingleTarget(params: {
       for (const m of msgs) {
         if (await waitWhilePaused(ctrl)) break;
         if (cutoffEpoch && m.date && m.date < cutoffEpoch) break;
+        if (maxEpoch && m.date && m.date > maxEpoch) continue;
         if (collected.size >= maxLimit) break;
         if (engTypes && engTypes.length > 0 && !engTypes.includes('comment') && !engTypes.includes('reply')) {
           continue;
@@ -247,6 +255,7 @@ async function extractFromSingleTarget(params: {
       for (const p of posts) {
         if (await waitWhilePaused(ctrl)) break;
         if (cutoffEpoch && p.date && p.date < cutoffEpoch) break;
+        if (maxEpoch && p.date && p.date > maxEpoch) continue;
         if (collected.size >= maxLimit) break;
         if (!p.reactions?.results?.length) continue;
         try {
@@ -275,6 +284,7 @@ async function extractFromSingleTarget(params: {
       for (const m of msgs) {
         if (await waitWhilePaused(ctrl)) break;
         if (cutoffEpoch && m.date && m.date < cutoffEpoch) break;
+        if (maxEpoch && m.date && m.date > maxEpoch) continue;
         if (collected.size >= maxLimit) break;
 
         if (wantReplies && m.replyTo) {
@@ -365,6 +375,7 @@ async function extractFromSingleTarget(params: {
           const msgs = await client.getMessages(entity, { limit: Math.min(50, maxLimit), replyTo: tid });
           for (const m of msgs) {
             if (cutoffEpoch && m.date && m.date < cutoffEpoch) continue;
+            if (maxEpoch && m.date && m.date > maxEpoch) continue;
             if (collected.size >= maxLimit) break;
             const sender = await m.getSender().catch(() => null);
             if (sender instanceof Api.User) {
@@ -386,6 +397,7 @@ async function extractFromSingleTarget(params: {
         const msgs = await client.getMessages(entity, { limit: Math.min(300, maxLimit) });
         for (const m of msgs) {
           if (cutoffEpoch && m.date && m.date < cutoffEpoch) break;
+          if (maxEpoch && m.date && m.date > maxEpoch) continue;
           if (collected.size >= maxLimit) break;
           const sender = await m.getSender().catch(() => null);
           if (sender instanceof Api.User && !collected.has(sender.id.toString())) {
@@ -400,6 +412,7 @@ async function extractFromSingleTarget(params: {
       for (const m of msgs) {
         if (await waitWhilePaused(ctrl)) break;
         if (cutoffEpoch && m.date && m.date < cutoffEpoch) break;
+        if (maxEpoch && m.date && m.date > maxEpoch) continue;
         const sender = await m.getSender().catch(() => null);
         if (sender instanceof Api.User) {
           const id = sender.id.toString();
@@ -612,13 +625,17 @@ export function startScrapeJobAsync(jobId: string, explicitWorkspaceId?: string)
             scraperRepo.updateJobProgress(jobId, { collectedCount: allRaw.length, errorCount, pageCapHit }, wsId);
             continue;
           }
+          const jobFetchDelayMs =
+            job.filters.fetchDelayMs !== undefined && Number.isFinite(Number(job.filters.fetchDelayMs))
+              ? Math.max(100, Math.min(10000, Math.round(Number(job.filters.fetchDelayMs))))
+              : settings.fetchDelayMs;
           try {
             const res = await extractFromSingleTarget({
               accountId: fallbackAcc,
               target,
               job,
               ctrl,
-              delayMs: settings.fetchDelayMs,
+              delayMs: jobFetchDelayMs,
               maxLimit: job.targetLimit,
               dbId,
             });
@@ -634,15 +651,23 @@ export function startScrapeJobAsync(jobId: string, explicitWorkspaceId?: string)
             releaseAccountLock(fallbackAcc, lockOwner);
           }
         } else {
+          const jobFetchDelayMs =
+            job.filters.fetchDelayMs !== undefined && Number.isFinite(Number(job.filters.fetchDelayMs))
+              ? Math.max(100, Math.min(10000, Math.round(Number(job.filters.fetchDelayMs))))
+              : settings.fetchDelayMs;
+          const jobMaxRetries =
+            job.filters.maxRetries !== undefined && Number.isFinite(Number(job.filters.maxRetries))
+              ? Math.max(0, Math.min(10, Math.round(Number(job.filters.maxRetries))))
+              : settings.maxRetries;
           try {
-            for (let attempt = 0; attempt <= settings.maxRetries; attempt++) {
+            for (let attempt = 0; attempt <= jobMaxRetries; attempt++) {
               try {
                 const res = await extractFromSingleTarget({
                   accountId: accId,
                   target,
                   job,
                   ctrl,
-                  delayMs: settings.fetchDelayMs,
+                  delayMs: jobFetchDelayMs,
                   maxLimit: job.targetLimit,
                   dbId,
                 });
@@ -655,7 +680,7 @@ export function startScrapeJobAsync(jobId: string, explicitWorkspaceId?: string)
                 break;
               } catch (err) {
                 lastErr = err instanceof Error ? err.message : 'فشل سحب الهدف';
-                if (attempt < settings.maxRetries) await sleep(1000 * (attempt + 1));
+                if (attempt < jobMaxRetries) await sleep(1000 * (attempt + 1));
               }
             }
           } finally {
@@ -671,6 +696,14 @@ export function startScrapeJobAsync(jobId: string, explicitWorkspaceId?: string)
           errorCount,
           pageCapHit,
         }, wsId);
+        const stopLimit =
+          job.filters.maxErrorsStopLimit !== undefined && Number.isFinite(Number(job.filters.maxErrorsStopLimit))
+            ? Math.max(1, Math.min(100, Math.round(Number(job.filters.maxErrorsStopLimit))))
+            : 0;
+        if (stopLimit > 0 && errorCount >= stopLimit) {
+          errors.push(`توقفت المهمة تلقائياً بعد بلوغ حد الأخطاء (${stopLimit}).`);
+          break;
+        }
       }
 
       // Apply common_members intersection across all target sets

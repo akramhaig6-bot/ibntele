@@ -2303,6 +2303,7 @@ function mapWarmingPlanRow(r: Record<string, unknown>): WarmingPlanProgress {
     dailyMatrix,
     lastExecutedAt: r.last_executed_at ? String(r.last_executed_at) : null,
     isCompleted: Boolean(r.is_completed),
+    cooldownHours: Math.max(1, Math.min(168, Number(r.cooldown_hours ?? 23))),
   };
 }
 
@@ -2325,15 +2326,18 @@ export function getWarmingPlanByAccount(accountId: string): WarmingPlanProgress 
 export function upsertWarmingPlan(
   accountId: string,
   planType: WarmingPlanType,
-  patch?: { currentDay?: number; lastExecutedAt?: string | null; isCompleted?: boolean }
+  patch?: { currentDay?: number; lastExecutedAt?: string | null; isCompleted?: boolean; customTotalDays?: number; cooldownHours?: number }
 ): WarmingPlanProgress {
   const wsId = getCurrentWorkspaceId();
   const existing = getWarmingPlanByAccount(accountId);
-  const totalDays = getWarmingPlanTotalDays(planType);
+  const requestedDays = patch?.customTotalDays !== undefined && Number.isFinite(Number(patch.customTotalDays))
+    ? Math.max(1, Math.min(90, Math.round(Number(patch.customTotalDays))))
+    : undefined;
+  const totalDays = requestedDays ?? (existing && existing.planType === planType ? existing.totalDays : getWarmingPlanTotalDays(planType));
   const matrix =
-    existing && existing.planType === planType && existing.dailyMatrix.length === totalDays
+    existing && existing.planType === planType && existing.dailyMatrix.length === totalDays && requestedDays === undefined
       ? existing.dailyMatrix
-      : buildGradualWarmingMatrix(planType);
+      : buildGradualWarmingMatrix(planType, totalDays);
 
   const currentDay = Math.max(1, Math.min(totalDays, patch?.currentDay ?? (existing?.planType === planType ? existing.currentDay : 1)));
   const lastExecutedAt =
@@ -2348,18 +2352,23 @@ export function upsertWarmingPlan(
       : existing?.planType === planType
       ? existing.isCompleted
       : false;
+  const cooldownHours =
+    patch?.cooldownHours !== undefined && Number.isFinite(Number(patch.cooldownHours))
+      ? Math.max(1, Math.min(168, Math.round(Number(patch.cooldownHours))))
+      : (existing?.cooldownHours ?? 23);
 
   db.prepare(
     `INSERT INTO warming_plan_progress (
-      account_id, plan_type, current_day, total_days, daily_matrix_json, last_executed_at, is_completed, workspace_id
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      account_id, plan_type, current_day, total_days, daily_matrix_json, last_executed_at, is_completed, cooldown_hours, workspace_id
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(account_id) DO UPDATE SET
       plan_type = excluded.plan_type,
       current_day = excluded.current_day,
       total_days = excluded.total_days,
       daily_matrix_json = excluded.daily_matrix_json,
       last_executed_at = excluded.last_executed_at,
-      is_completed = excluded.is_completed`
+      is_completed = excluded.is_completed,
+      cooldown_hours = excluded.cooldown_hours`
   ).run(
     String(accountId),
     planType,
@@ -2368,6 +2377,7 @@ export function upsertWarmingPlan(
     JSON.stringify(matrix),
     lastExecutedAt,
     isCompleted ? 1 : 0,
+    cooldownHours,
     wsId
   );
   notifyStateChanged();

@@ -20,6 +20,8 @@ export const GradualWarmingPanel: React.FC<GradualWarmingPanelProps> = ({
 }) => {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [planType, setPlanType] = useState<WarmingPlanType>('14d');
+  const [customPlanDays, setCustomPlanDays] = useState<number>(14);
+  const [cooldownHours, setCooldownHours] = useState<number>(23);
   const [busy, setBusy] = useState(false);
   const [execAccountId, setExecAccountId] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState('');
@@ -61,13 +63,18 @@ export const GradualWarmingPanel: React.FC<GradualWarmingPanelProps> = ({
       const res = await fetch('/api/warmer/plans', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ accountIds: targetIds, planType }),
+        body: JSON.stringify({
+          accountIds: targetIds,
+          planType,
+          customTotalDays: customPlanDays,
+          cooldownHours,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'تعذر تفعيل خطة التسخين.');
       await onRefreshState();
       setSelectedIds([]);
-      setStatusMsg(`تم تعيين خطة التسخين (${planType === '14d' ? '14 يوماً' : planType === '21d' ? '21 يوماً' : '30 يوماً'}) لـ ${targetIds.length} حساب.`);
+      setStatusMsg(`تم تعيين خطة التسخين (${customPlanDays} يوماً / فاصل ${cooldownHours} ساعة) لـ ${targetIds.length} حساب.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'فشل تفعيل الخطة.');
     } finally {
@@ -166,15 +173,19 @@ export const GradualWarmingPanel: React.FC<GradualWarmingPanelProps> = ({
         جدولة تصاعدية تلقائية تبدأ بالقراءة الصامتة للقنوات ثم التفاعل الخفيف والربط البيني ثم الانضمام الآمن، وتنفذ في الخلفية كل 24 ساعة أو يدوياً لكل يوم.
       </p>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
         <div>
           <label htmlFor="gradual-plan-type" className="block text-xs font-medium text-slate-700 mb-1.5">
-            مدة الخطة التصاعدية
+            قالب الخطة التصاعدية
           </label>
           <select
             id="gradual-plan-type"
             value={planType}
-            onChange={(e) => setPlanType(e.target.value as WarmingPlanType)}
+            onChange={(e) => {
+              const next = e.target.value as WarmingPlanType;
+              setPlanType(next);
+              setCustomPlanDays(next === '30d' ? 30 : next === '21d' ? 21 : 14);
+            }}
             className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm bg-white"
           >
             <option value="14d">خطة 14 يوماً — تسخين سريع قياسي</option>
@@ -183,7 +194,37 @@ export const GradualWarmingPanel: React.FC<GradualWarmingPanelProps> = ({
           </select>
         </div>
 
-        <div className="sm:col-span-2 flex flex-wrap items-center gap-2">
+        <div>
+          <label htmlFor="gradual-plan-days" className="block text-xs font-medium text-slate-700 mb-1.5">
+            عدد أيام الخطة (1–90 يوم)
+          </label>
+          <input
+            id="gradual-plan-days"
+            type="number"
+            min={1}
+            max={90}
+            value={customPlanDays}
+            onChange={(e) => setCustomPlanDays(Math.max(1, Math.min(90, Number(e.target.value) || 14)))}
+            className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono-tabular bg-white"
+          />
+        </div>
+
+        <div>
+          <label htmlFor="gradual-plan-cooldown" className="block text-xs font-medium text-slate-700 mb-1.5">
+            الفاصل بين كل يوم وآخر (1–168 ساعة)
+          </label>
+          <input
+            id="gradual-plan-cooldown"
+            type="number"
+            min={1}
+            max={168}
+            value={cooldownHours}
+            onChange={(e) => setCooldownHours(Math.max(1, Math.min(168, Number(e.target.value) || 23)))}
+            className="w-full min-h-[44px] px-3 rounded-lg border border-slate-300 text-sm font-mono-tabular bg-white"
+          />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() =>

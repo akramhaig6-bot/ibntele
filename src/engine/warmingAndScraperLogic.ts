@@ -17,8 +17,11 @@ export function getWarmingPlanTotalDays(planType: WarmingPlanType): number {
   }
 }
 
-export function buildGradualWarmingMatrix(planType: WarmingPlanType): WarmingDaySpec[] {
-  const totalDays = getWarmingPlanTotalDays(planType);
+export function buildGradualWarmingMatrix(planType: WarmingPlanType, customTotalDays?: number): WarmingDaySpec[] {
+  const totalDays =
+    typeof customTotalDays === 'number' && Number.isFinite(customTotalDays) && customTotalDays >= 1
+      ? Math.max(1, Math.min(90, Math.round(customTotalDays)))
+      : getWarmingPlanTotalDays(planType);
   const matrix: WarmingDaySpec[] = [];
 
   for (let day = 1; day <= totalDays; day++) {
@@ -75,16 +78,21 @@ export function getWarmingDaySpec(
   const matrix =
     Array.isArray(plan.dailyMatrix) && plan.dailyMatrix.length > 0
       ? plan.dailyMatrix
-      : buildGradualWarmingMatrix(plan.planType);
+      : buildGradualWarmingMatrix(plan.planType, plan.totalDays);
   const clampedDay = Math.max(1, Math.min(matrix.length, plan.currentDay || 1));
   return matrix[clampedDay - 1] ?? matrix[0];
 }
 
-export function isWarmingPlanDueForDay(lastExecutedAtIso: string | null | undefined, nowMs = Date.now()): boolean {
+export function isWarmingPlanDueForDay(
+  lastExecutedAtIso: string | null | undefined,
+  nowMs = Date.now(),
+  cooldownHours = 23
+): boolean {
   if (!lastExecutedAtIso) return true;
   const ts = Date.parse(lastExecutedAtIso);
   if (!Number.isFinite(ts)) return true;
-  const cooldownMs = 23 * 60 * 60 * 1000;
+  const clampedHours = Math.max(1, Math.min(168, Number(cooldownHours) || 23));
+  const cooldownMs = clampedHours * 60 * 60 * 1000;
   return nowMs - ts >= cooldownMs;
 }
 

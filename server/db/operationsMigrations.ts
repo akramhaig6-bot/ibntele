@@ -412,6 +412,9 @@ export function runOperationsMigrations(db: DatabaseSync): string[] {
   const additiveAlter = [
     `ALTER TABLE suppression_entries ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'`,
     `ALTER TABLE suppression_entries ADD COLUMN added_by TEXT NOT NULL DEFAULT 'manual'`,
+    `ALTER TABLE health_policies ADD COLUMN band_full_min INTEGER NOT NULL DEFAULT 80`,
+    `ALTER TABLE health_policies ADD COLUMN band_no_bulk_min INTEGER NOT NULL DEFAULT 50`,
+    `ALTER TABLE health_policies ADD COLUMN band_no_join_min INTEGER NOT NULL DEFAULT 25`,
   ];
   for (const sql of additiveAlter) {
     try {

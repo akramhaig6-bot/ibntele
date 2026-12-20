@@ -464,6 +464,14 @@ export function runOmniSuiteMigrations(db: DatabaseSync): MigrationReport {
     db.exec(`CREATE INDEX IF NOT EXISTS idx_${tbl}_workspace_id ON ${tbl}(workspace_id)`);
   }
 
+  const warmingCols = new Set(
+    (db.prepare('PRAGMA table_info(warming_plan_progress)').all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  if (!warmingCols.has('cooldown_hours')) {
+    db.exec(`ALTER TABLE warming_plan_progress ADD COLUMN cooldown_hours INTEGER NOT NULL DEFAULT 23`);
+    columnsAdded.push('warming_plan_progress.cooldown_hours');
+  }
+
   const insertFolder = db.prepare(
     `INSERT OR IGNORE INTO account_folders (name, color, is_system) VALUES (?, ?, ?)`
   );

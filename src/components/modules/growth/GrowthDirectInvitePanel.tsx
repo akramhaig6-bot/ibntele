@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { ArrowLeftRight, CheckCircle2, FlaskConical, Rocket, Sparkles, XCircle } from 'lucide-react';
 import { apiFetch } from '../../../lib/apiClient';
 import type { AudienceLead, LiveTask, RotationAlgorithm, TelegramAccount } from '../../../types/omni';
-import type { AccountScoreBreakdown, GrowthAccountRole, InviteMethodMode } from '../../../engine/growthLogic';
+import { DEFAULT_SCORE_WEIGHTS, type AccountScoreBreakdown, type GrowthAccountRole, type InviteMethodMode, type ScoreWeightsConfig } from '../../../engine/growthLogic';
 import { LiveCampaignMonitor } from './LiveCampaignMonitor';
 import { DirectSmartInviteEphemeralPanel } from './AdderToolsPanels';
 
@@ -84,8 +84,15 @@ export const GrowthDirectInvitePanel: React.FC<Props> = ({
   const [phoneMode, setPhoneMode] = useState(false);
   const [dmFallbackOnPrivacy, setDmFallbackOnPrivacy] = useState(true);
   const [bypassTrustGate, setBypassTrustGate] = useState(false);
+  const [minTrustThreshold, setMinTrustThreshold] = useState(65);
   const [targetRegionCode, setTargetRegionCode] = useState('');
   const [scheduledStartIso, setScheduledStartIso] = useState('');
+  const [scheduledEndIso, setScheduledEndIso] = useState('');
+  const [operationTimeoutSec, setOperationTimeoutSec] = useState(30);
+  const [adaptiveStepPct, setAdaptiveStepPct] = useState(30);
+  const [adaptiveMaxMultiplier, setAdaptiveMaxMultiplier] = useState(3.0);
+  const [adaptiveDecayCleanOps, setAdaptiveDecayCleanOps] = useState(50);
+  const [scoreWeights, setScoreWeights] = useState<ScoreWeightsConfig>({ ...DEFAULT_SCORE_WEIGHTS });
   const [sourceLabel, setSourceLabel] = useState('');
   const [selectedAccountIds, setSelectedAccountIds] = useState<string[]>([]);
   const [allowedRoles, setAllowedRoles] = useState<GrowthAccountRole[]>([]);
@@ -144,7 +151,14 @@ export const GrowthDirectInvitePanel: React.FC<Props> = ({
       forceSwitchAfterOps,
       dmFallbackOnPrivacy,
       bypassTrustGate,
+      minTrustThreshold,
       scheduledStartIso: scheduledStartIso || undefined,
+      scheduledEndIso: scheduledEndIso || undefined,
+      operationTimeoutSec,
+      adaptiveStepPct,
+      adaptiveMaxMultiplier,
+      adaptiveDecayCleanOps,
+      scoreWeights,
       sourceLabel: sourceLabel.trim(),
       filters: { excludeBots, requireUsername, requireAvatar, skipPreviouslyFailed, excludeMinorKeywords },
     };
@@ -157,7 +171,7 @@ export const GrowthDirectInvitePanel: React.FC<Props> = ({
       const r = await apiFetch('/api/growth-hub/accounts/score', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ targetCount: limit, targetGroup: targetGroup.trim() }),
+        body: JSON.stringify({ targetCount: limit, targetGroup: targetGroup.trim(), scoreWeights }),
       });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || 'تعذر حساب التقييم.');
@@ -309,6 +323,10 @@ export const GrowthDirectInvitePanel: React.FC<Props> = ({
             <input id="gi-sched" type="datetime-local" value={scheduledStartIso} onChange={(e) => setScheduledStartIso(e.target.value)} className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono-tabular" />
           </div>
           <div>
+            <label htmlFor="gi-sched-end" className="block font-semibold text-slate-700 mb-1">تاريخ/وقت الانتهاء (اختياري)</label>
+            <input id="gi-sched-end" type="datetime-local" value={scheduledEndIso} onChange={(e) => setScheduledEndIso(e.target.value)} className="w-full h-10 px-3 rounded-lg border border-slate-300 font-mono-tabular" />
+          </div>
+          <div>
             <label htmlFor="gi-method" className="block font-semibold text-slate-700 mb-1">طريقة الدعوة (3 أوضاع)</label>
             <select id="gi-method" value={inviteMethod} onChange={(e) => setInviteMethod(e.target.value as InviteMethodMode)} className="w-full h-10 px-3 rounded-lg border border-slate-300 bg-white">
               <option value="direct_add">1. إضافة مباشرة للمجموعة</option>
@@ -358,7 +376,7 @@ export const GrowthDirectInvitePanel: React.FC<Props> = ({
               { label: 'انضمام تلقائي للوجهة', val: autoJoinTarget, set: setAutoJoinTarget },
               { label: 'تحويل الخصوصية لـ DM', val: dmFallbackOnPrivacy, set: setDmFallbackOnPrivacy },
               { label: 'إضافة بالهاتف (ImportContacts)', val: phoneMode, set: setPhoneMode },
-              { label: 'تجاوز عتبة الثقة 65%', val: bypassTrustGate, set: setBypassTrustGate },
+              { label: `تجاوز عتبة الثقة ${minTrustThreshold}%`, val: bypassTrustGate, set: setBypassTrustGate },
               { label: 'تفعيل وضع الموجات (Waves)', val: waveModeEnabled, set: setWaveModeEnabled },
             ].map((item) => (
               <label key={item.label} className="flex items-center gap-1.5 text-slate-700 cursor-pointer">
@@ -366,6 +384,64 @@ export const GrowthDirectInvitePanel: React.FC<Props> = ({
                 <span>{item.label}</span>
               </label>
             ))}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-slate-200/80">
+            <label className="space-y-1">
+              <span>عتبة الثقة الدنيا (%)</span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={minTrustThreshold}
+                onChange={(e) => setMinTrustThreshold(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
+                className="w-full h-8 px-2 border border-slate-300 rounded bg-white font-mono-tabular"
+              />
+            </label>
+            <label className="space-y-1">
+              <span>مهلة العملية (5–180ث)</span>
+              <input
+                type="number"
+                min={5}
+                max={180}
+                value={operationTimeoutSec}
+                onChange={(e) => setOperationTimeoutSec(Math.max(5, Math.min(180, Number(e.target.value) || 30)))}
+                className="w-full h-8 px-2 border border-slate-300 rounded bg-white font-mono-tabular"
+              />
+            </label>
+            <label className="space-y-1">
+              <span>زيادة التأخير التكيّفي (%)</span>
+              <input
+                type="number"
+                min={5}
+                max={100}
+                value={adaptiveStepPct}
+                onChange={(e) => setAdaptiveStepPct(Math.max(5, Math.min(100, Number(e.target.value) || 30)))}
+                className="w-full h-8 px-2 border border-slate-300 rounded bg-white font-mono-tabular"
+              />
+            </label>
+            <label className="space-y-1">
+              <span>أقصى معامل تأخير (×)</span>
+              <input
+                type="number"
+                min={1}
+                max={10}
+                step={0.1}
+                value={adaptiveMaxMultiplier}
+                onChange={(e) => setAdaptiveMaxMultiplier(Math.max(1, Math.min(10, Number(e.target.value) || 3)))}
+                className="w-full h-8 px-2 border border-slate-300 rounded bg-white font-mono-tabular"
+              />
+            </label>
+            <label className="space-y-1">
+              <span>التراجع بعد N نظيفة</span>
+              <input
+                type="number"
+                min={10}
+                max={500}
+                value={adaptiveDecayCleanOps}
+                onChange={(e) => setAdaptiveDecayCleanOps(Math.max(10, Math.min(500, Number(e.target.value) || 50)))}
+                className="w-full h-8 px-2 border border-slate-300 rounded bg-white font-mono-tabular"
+              />
+            </label>
           </div>
           {waveModeEnabled && (
             <div className="flex flex-wrap items-center gap-3 pt-1">
@@ -409,6 +485,49 @@ export const GrowthDirectInvitePanel: React.FC<Props> = ({
               ))}
             </div>
           </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 pt-1.5 border-t border-slate-200/80 text-[11px]">
+            {(
+              [
+                ['health', 'وزن الصحة', 0, 100],
+                ['quota', 'وزن الحصة', 0, 100],
+                ['age', 'وزن العمر', 0, 100],
+                ['recency', 'وزن الراحة', 0, 100],
+                ['membership', 'وزن العضوية', 0, 100],
+                ['ageSaturationDays', 'تشبّع العمر (يوم)', 1, 3650],
+                ['recencySaturationHours', 'تشبّع الراحة (ساعة)', 0.5, 168],
+              ] as const
+            ).map(([k, label, min, max]) => (
+              <label key={k} className="space-y-0.5 text-slate-700">
+                <span className="truncate block">{label}</span>
+                <input
+                  type="number"
+                  min={min}
+                  max={max}
+                  step={k === 'recencySaturationHours' ? 0.5 : 1}
+                  value={scoreWeights[k]}
+                  onChange={(e) =>
+                    setScoreWeights((prev) => ({
+                      ...prev,
+                      [k]: Math.max(min, Math.min(max, Number(e.target.value) || 0)),
+                    }))
+                  }
+                  className="w-full h-7 px-1.5 rounded border border-slate-300 bg-white font-mono-tabular"
+                />
+              </label>
+            ))}
+          </div>
+          <div className="text-[10px] text-slate-500">
+            مجموع الأوزان الخمسة:{' '}
+            <strong
+              className={`font-mono-tabular ${
+                scoreWeights.health + scoreWeights.quota + scoreWeights.age + scoreWeights.recency + scoreWeights.membership === 100
+                  ? 'text-emerald-700'
+                  : 'text-amber-700'
+              }`}
+            >
+              {scoreWeights.health + scoreWeights.quota + scoreWeights.age + scoreWeights.recency + scoreWeights.membership}%
+            </strong>
+          </div>
           {connectedWorkers.length > 0 && (
             <div className="flex flex-wrap gap-2">
               {connectedWorkers.map((acc) => (
@@ -427,11 +546,11 @@ export const GrowthDirectInvitePanel: React.FC<Props> = ({
                   <tr>
                     <th className="py-1.5 px-2">الحساب</th>
                     <th className="py-1.5 px-2">النقاط</th>
-                    <th className="py-1.5 px-2">صحة 30%</th>
-                    <th className="py-1.5 px-2">حصة 25%</th>
-                    <th className="py-1.5 px-2">عمر 20%</th>
-                    <th className="py-1.5 px-2">راحة 15%</th>
-                    <th className="py-1.5 px-2">عضوية 10%</th>
+                    <th className="py-1.5 px-2">صحة {scoreWeights.health}%</th>
+                    <th className="py-1.5 px-2">حصة {scoreWeights.quota}%</th>
+                    <th className="py-1.5 px-2">عمر {scoreWeights.age}%</th>
+                    <th className="py-1.5 px-2">راحة {scoreWeights.recency}%</th>
+                    <th className="py-1.5 px-2">عضوية {scoreWeights.membership}%</th>
                     <th className="py-1.5 px-2">المخصص</th>
                   </tr>
                 </thead>

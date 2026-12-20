@@ -622,22 +622,36 @@ export interface EffectiveWindowResult {
  */
 export function effectiveWindow(
   account: { customWindow?: { startHour: string; endHour: string; activeDays?: string[]; timezone?: string } | null } | null | undefined,
-  globalSchedule: { enabled: boolean; startHour: string; endHour: string; activeDays: string[]; timezone?: string; nightLockEnabled?: boolean },
+  globalSchedule: {
+    enabled: boolean;
+    startHour: string;
+    endHour: string;
+    activeDays: string[];
+    timezone?: string;
+    nightLockEnabled?: boolean;
+    nightLockStartHour?: string;
+    nightLockEndHour?: string;
+  },
   now = new Date()
 ): EffectiveWindowResult {
   const tz = account?.customWindow?.timezone || globalSchedule.timezone || 'UTC';
   const clock = resolveClockInTimezone(now, tz);
 
-  // Night Lock (12:00 AM – 06:00 AM) is ALWAYS respected when enabled
-  if (globalSchedule.nightLockEnabled && clock.hour >= 0 && clock.hour < 6) {
-    return {
-      allowed: false,
-      reason: 'night_lock',
-      reasonAr: `قفل الليل مفعّل (00:00–06:00) — التوقيت الحالي ${clock.hhmm} (${clock.timezone})`,
-      timezone: clock.timezone,
-      localDayName: clock.dayName,
-      localTimeHHMM: clock.hhmm,
-    };
+  // Night Lock (default 00:00–06:00) is ALWAYS respected when enabled
+  if (globalSchedule.nightLockEnabled) {
+    const nlStart = globalSchedule.nightLockStartHour || '00:00';
+    const nlEnd = globalSchedule.nightLockEndHour || '06:00';
+    const nightCheck = isClockInWindow(clock, { startHour: nlStart, endHour: nlEnd });
+    if (nightCheck.ok) {
+      return {
+        allowed: false,
+        reason: 'night_lock',
+        reasonAr: `قفل الليل مفعّل (${nlStart}–${nlEnd}) — التوقيت الحالي ${clock.hhmm} (${clock.timezone})`,
+        timezone: clock.timezone,
+        localDayName: clock.dayName,
+        localTimeHHMM: clock.hhmm,
+      };
+    }
   }
 
   const hasCustom = Boolean(account?.customWindow?.startHour && account?.customWindow?.endHour);

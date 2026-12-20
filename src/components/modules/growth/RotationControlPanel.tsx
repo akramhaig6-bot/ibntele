@@ -33,6 +33,16 @@ interface RotationConfigState {
   timingProfile: TimingProfileId;
   dutyCycleEnabled: boolean;
   dutyCycleRestRatio: number;
+  dutyCycleMinFleetSize?: number;
+  forcedSwitchRestMinutes?: number;
+  deadStallThresholdMinutes?: number;
+  customMinDelaySec?: number;
+  customMaxDelaySec?: number;
+  customForceSwitchOps?: number;
+  microPauseChancePct?: number;
+  microPauseBonusSec?: number;
+  minHealthScoreOverride?: number;
+  minAgeDaysOverride?: number;
   timezone: string;
   exclusionRules: RotationExclusionRules;
   notificationSettings: RotationNotificationSettings;
@@ -91,6 +101,14 @@ const DEFAULT_CFG: RotationConfigState = {
   timingProfile: 'normal',
   dutyCycleEnabled: true,
   dutyCycleRestRatio: 0.3,
+  dutyCycleMinFleetSize: 4,
+  forcedSwitchRestMinutes: 10,
+  deadStallThresholdMinutes: 15,
+  customMinDelaySec: 45,
+  customMaxDelaySec: 95,
+  customForceSwitchOps: 5,
+  microPauseChancePct: 12,
+  microPauseBonusSec: 25,
   timezone: 'UTC',
   exclusionRules: DEFAULT_ROTATION_EXCLUSION_RULES,
   notificationSettings: DEFAULT_ROTATION_NOTIFICATION_SETTINGS,
@@ -102,6 +120,7 @@ const TIMING_OPTIONS: Array<{ id: TimingProfileId; label: string; desc: string }
   { id: 'fast', label: 'سريع (Fast)', desc: '15–35ث للحسابات الناضجة' },
   { id: 'burst', label: 'دفعات (Burst)', desc: 'دفعات قصيرة 8–20ث تليها استراحة' },
   { id: 'random_human', label: 'بشري عشوائي', desc: 'توزيع جرسي 30–140ث غير خطي' },
+  { id: 'custom', label: 'مخصص (Custom)', desc: 'استخدم القيم المدخلة يدوياً أدناه' },
 ];
 
 const EXCLUSION_RULE_LABELS: Array<{ key: keyof RotationExclusionRules; label: string }> = [
@@ -140,6 +159,7 @@ export const RotationControlPanel: React.FC = () => {
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
   const [countdown, setCountdown] = useState(() => computeNextResetCountdown(new Date(), 'UTC'));
+  const [pauseMinutesByAcc, setPauseMinutesByAcc] = useState<Record<string, number>>({});
 
   const loadAll = useCallback(async () => {
     setBusy(true);
@@ -269,7 +289,8 @@ export const RotationControlPanel: React.FC = () => {
 
   const runQueueAction = async (
     accountId: string,
-    action: 'promote' | 'skip' | 'pause' | 'resume' | 'exclude' | 'reintegrate'
+    action: 'promote' | 'skip' | 'pause' | 'resume' | 'exclude' | 'reintegrate',
+    pauseMinutes?: number
   ) => {
     setError('');
     setFeedback('');
@@ -277,11 +298,11 @@ export const RotationControlPanel: React.FC = () => {
       const res = await fetch(`/api/growth-hub/rotation/queue/${accountId}/action`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action }),
+        body: JSON.stringify({ action, pauseMinutes }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'تعذر تنفيذ الإجراء.');
-      setFeedback(`تم تنفيذ إجراء (${action}) على الحساب.`);
+      setFeedback(`تم تنفيذ إجراء (${action}) على الحساب${pauseMinutes ? ` لمدة ${pauseMinutes} دقيقة` : ''}.`);
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'فشل الإجراء.');
@@ -368,19 +389,58 @@ export const RotationControlPanel: React.FC = () => {
               </div>
             </div>
           )}
-          <div className="flex items-center gap-2 text-[11px] text-slate-600">
-            <span>نسبة الراحة عند ≥4 حسابات:</span>
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+            <span>نسبة الراحة:</span>
             <input
               type="range"
               min={10}
               max={50}
-              step={5}
+              step={1}
               value={Math.round(config.dutyCycleRestRatio * 100)}
               onChange={(e) => setConfig((prev) => ({ ...prev, dutyCycleRestRatio: Number(e.target.value) / 100 }))}
               onMouseUp={() => void saveConfig({ dutyCycleRestRatio: config.dutyCycleRestRatio })}
-              className="flex-1 accent-sky-600"
+              className="flex-1 min-w-[90px] accent-sky-600"
             />
-            <span className="font-mono-tabular font-semibold">{Math.round(config.dutyCycleRestRatio * 100)}%</span>
+            <input
+              aria-label="نسبة الراحة بالمئة"
+              type="number"
+              min={10}
+              max={50}
+              value={Math.round(config.dutyCycleRestRatio * 100)}
+              onChange={(e) => {
+                const v = Math.max(10, Math.min(50, Number(e.target.value) || 30));
+                setConfig((prev) => ({ ...prev, dutyCycleRestRatio: v / 100 }));
+              }}
+              onBlur={() => void saveConfig({ dutyCycleRestRatio: config.dutyCycleRestRatio })}
+              className="w-16 h-7 px-1.5 rounded border border-slate-300 bg-white font-mono-tabular text-center"
+            />
+            <span className="font-mono-tabular font-semibold">%</span>
+          </div>
+          <div className="grid grid-cols-2 gap-2 text-[11px] text-slate-700 pt-1">
+            <label className="space-y-1">
+              <span>الحد الأدنى للأسطول (2–50)</span>
+              <input
+                type="number"
+                min={2}
+                max={50}
+                value={config.dutyCycleMinFleetSize ?? 4}
+                onChange={(e) => setConfig((p) => ({ ...p, dutyCycleMinFleetSize: Math.max(2, Math.min(50, Number(e.target.value) || 4)) }))}
+                onBlur={() => void saveConfig({ dutyCycleMinFleetSize: config.dutyCycleMinFleetSize ?? 4 })}
+                className="w-full h-8 px-2 rounded border border-slate-300 bg-white font-mono-tabular"
+              />
+            </label>
+            <label className="space-y-1">
+              <span>راحة التبديل الإجباري (دقيقة)</span>
+              <input
+                type="number"
+                min={1}
+                max={240}
+                value={config.forcedSwitchRestMinutes ?? 10}
+                onChange={(e) => setConfig((p) => ({ ...p, forcedSwitchRestMinutes: Math.max(1, Math.min(240, Number(e.target.value) || 10)) }))}
+                onBlur={() => void saveConfig({ forcedSwitchRestMinutes: config.forcedSwitchRestMinutes ?? 10 })}
+                className="w-full h-8 px-2 rounded border border-slate-300 bg-white font-mono-tabular"
+              />
+            </label>
           </div>
         </div>
 
@@ -465,7 +525,7 @@ export const RotationControlPanel: React.FC = () => {
           <Timer className="w-4 h-4 text-sky-700" />
           <h4 className="text-xs font-bold text-slate-900">أنماط التوقيت البشري (Timing Profiles) — E3</h4>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
           {TIMING_OPTIONS.map((t) => (
             <button
               key={t.id}
@@ -480,6 +540,68 @@ export const RotationControlPanel: React.FC = () => {
               <div className="text-[10px] text-slate-600 mt-0.5">{t.desc}</div>
             </button>
           ))}
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 pt-2 border-t border-slate-100 text-[11px] text-slate-700">
+          <label className="space-y-1">
+            <span>أقل تأخير مخصص (ث)</span>
+            <input
+              type="number"
+              min={5}
+              max={600}
+              value={config.customMinDelaySec ?? 45}
+              onChange={(e) => setConfig((p) => ({ ...p, customMinDelaySec: Math.max(5, Math.min(600, Number(e.target.value) || 45)) }))}
+              onBlur={() => void saveConfig({ customMinDelaySec: config.customMinDelaySec ?? 45 })}
+              className="w-full h-8 px-2 rounded border border-slate-300 font-mono-tabular"
+            />
+          </label>
+          <label className="space-y-1">
+            <span>أعلى تأخير مخصص (ث)</span>
+            <input
+              type="number"
+              min={6}
+              max={1200}
+              value={config.customMaxDelaySec ?? 95}
+              onChange={(e) => setConfig((p) => ({ ...p, customMaxDelaySec: Math.max(6, Math.min(1200, Number(e.target.value) || 95)) }))}
+              onBlur={() => void saveConfig({ customMaxDelaySec: config.customMaxDelaySec ?? 95 })}
+              className="w-full h-8 px-2 rounded border border-slate-300 font-mono-tabular"
+            />
+          </label>
+          <label className="space-y-1">
+            <span>تبديل بعد N عملية (افتراضي)</span>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={config.customForceSwitchOps ?? 5}
+              onChange={(e) => setConfig((p) => ({ ...p, customForceSwitchOps: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }))}
+              onBlur={() => void saveConfig({ customForceSwitchOps: config.customForceSwitchOps ?? 5 })}
+              className="w-full h-8 px-2 rounded border border-slate-300 font-mono-tabular"
+            />
+          </label>
+          <label className="space-y-1">
+            <span>احتمال وقفة بشرية (%)</span>
+            <input
+              type="number"
+              min={0}
+              max={100}
+              value={config.microPauseChancePct ?? 12}
+              onChange={(e) => setConfig((p) => ({ ...p, microPauseChancePct: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }))}
+              onBlur={() => void saveConfig({ microPauseChancePct: config.microPauseChancePct ?? 12 })}
+              className="w-full h-8 px-2 rounded border border-slate-300 font-mono-tabular"
+            />
+          </label>
+          <label className="space-y-1">
+            <span>زيادة الوقفة البشرية (ث)</span>
+            <input
+              type="number"
+              min={0}
+              max={300}
+              value={config.microPauseBonusSec ?? 25}
+              onChange={(e) => setConfig((p) => ({ ...p, microPauseBonusSec: Math.max(0, Math.min(300, Number(e.target.value) || 0)) }))}
+              onBlur={() => void saveConfig({ microPauseBonusSec: config.microPauseBonusSec ?? 25 })}
+              className="w-full h-8 px-2 rounded border border-slate-300 font-mono-tabular"
+            />
+          </label>
         </div>
       </div>
 
@@ -591,13 +713,36 @@ export const RotationControlPanel: React.FC = () => {
                           <SkipForward className="w-3 h-3" />
                           تخطٍ
                         </button>
+                        {!acc.pausedInGrowth && (
+                          <input
+                            aria-label="مدة الإيقاف بالدقائق"
+                            type="number"
+                            min={1}
+                            max={1440}
+                            value={pauseMinutesByAcc[acc.id] ?? 10}
+                            onChange={(e) =>
+                              setPauseMinutesByAcc((p) => ({
+                                ...p,
+                                [acc.id]: Math.max(1, Math.min(1440, Number(e.target.value) || 10)),
+                              }))
+                            }
+                            className="w-12 h-6 px-1 rounded border border-amber-200 bg-white text-[10px] font-mono-tabular text-center"
+                            title="دقائق الإيقاف المؤقت"
+                          />
+                        )}
                         <button
                           type="button"
-                          onClick={() => void runQueueAction(acc.id, acc.pausedInGrowth ? 'resume' : 'pause')}
+                          onClick={() =>
+                            void runQueueAction(
+                              acc.id,
+                              acc.pausedInGrowth ? 'resume' : 'pause',
+                              acc.pausedInGrowth ? undefined : (pauseMinutesByAcc[acc.id] ?? 10)
+                            )
+                          }
                           className="px-2 py-1 rounded bg-amber-50 text-amber-800 border border-amber-200 text-[10px] flex items-center gap-0.5"
                         >
                           {acc.pausedInGrowth ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                          {acc.pausedInGrowth ? 'استئناف' : 'إيقاف مؤقت'}
+                          {acc.pausedInGrowth ? 'استئناف' : 'إيقاف (د)'}
                         </button>
                         <button
                           type="button"
@@ -648,6 +793,32 @@ export const RotationControlPanel: React.FC = () => {
                 <span>{rule.label}</span>
               </label>
             ))}
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 pt-2 border-t border-slate-100 text-[11px] text-slate-700">
+            <label className="space-y-1">
+              <span>حد الصحة الأدنى للاستبعاد (0–100%)</span>
+              <input
+                type="number"
+                min={0}
+                max={100}
+                value={config.minHealthScoreOverride ?? 65}
+                onChange={(e) => setConfig((p) => ({ ...p, minHealthScoreOverride: Math.max(0, Math.min(100, Number(e.target.value) || 0)) }))}
+                onBlur={() => void saveConfig({ minHealthScoreOverride: config.minHealthScoreOverride ?? 65 })}
+                className="w-full h-8 px-2 rounded border border-slate-300 font-mono-tabular"
+              />
+            </label>
+            <label className="space-y-1">
+              <span>بوابة عمر الحساب الأدنى (0–365 يوم)</span>
+              <input
+                type="number"
+                min={0}
+                max={365}
+                value={config.minAgeDaysOverride ?? 7}
+                onChange={(e) => setConfig((p) => ({ ...p, minAgeDaysOverride: Math.max(0, Math.min(365, Number(e.target.value) || 0)) }))}
+                onBlur={() => void saveConfig({ minAgeDaysOverride: config.minAgeDaysOverride ?? 7 })}
+                className="w-full h-8 px-2 rounded border border-slate-300 font-mono-tabular"
+              />
+            </label>
           </div>
         </div>
 
@@ -719,9 +890,23 @@ export const RotationControlPanel: React.FC = () => {
               ))}
             </div>
           )}
-          <div className="pt-2 border-t border-slate-100">
-            <div className="text-[11px] font-semibold text-slate-700 mb-1">
-              مراقب التوقف الصامت (Dead-Stall Monitor) — E6
+          <div className="pt-2 border-t border-slate-100 space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-semibold text-slate-700">
+              <span>مراقب التوقف الصامت (Dead-Stall Monitor) — E6</span>
+              <label className="flex items-center gap-1.5 font-normal">
+                <span>عتبة التنبيه (دقيقة):</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={240}
+                  value={config.deadStallThresholdMinutes ?? 15}
+                  onChange={(e) =>
+                    setConfig((p) => ({ ...p, deadStallThresholdMinutes: Math.max(1, Math.min(240, Number(e.target.value) || 15)) }))
+                  }
+                  onBlur={() => void saveConfig({ deadStallThresholdMinutes: config.deadStallThresholdMinutes ?? 15 })}
+                  className="w-16 h-7 px-1.5 rounded border border-slate-300 font-mono-tabular text-center"
+                />
+              </label>
             </div>
             {stalled.length === 0 ? (
               <div className="text-[11px] text-emerald-700">لا توجد مهام متوقفة بشكل صامت (يُستثنى السبات واستراحة الموجات).</div>

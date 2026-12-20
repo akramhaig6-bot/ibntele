@@ -691,16 +691,44 @@ export const InfrastructureView: React.FC<InfrastructureViewProps> = ({
             <span>تقييد تشغيل الحملات ضمن ساعات العمل المحددة</span>
           </label>
 
-          <label className="flex items-center gap-2 min-h-[44px] text-sm text-indigo-900 bg-indigo-50/70 border border-indigo-200 rounded-lg px-3 cursor-pointer">
-            <input
-              type="checkbox"
-              disabled={schedBusy}
-              checked={Boolean(schedule.nightLockEnabled)}
-              onChange={(e) => handleUpdateSchedule({ ...schedule, nightLockEnabled: e.target.checked })}
-              className="w-4 h-4 accent-indigo-600"
-            />
-            <span>قفل الليل الصارم (00:00 – 06:00): يُوقِف التدوير والإضافة تلقائياً حتى لو وُجدت نافذة خاصة للحساب</span>
-          </label>
+          <div className="bg-indigo-50/70 border border-indigo-200 rounded-lg px-3 py-2 space-y-2">
+            <label className="flex items-center gap-2 min-h-[36px] text-sm text-indigo-900 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={schedBusy}
+                checked={Boolean(schedule.nightLockEnabled)}
+                onChange={(e) => handleUpdateSchedule({ ...schedule, nightLockEnabled: e.target.checked })}
+                className="w-4 h-4 accent-indigo-600"
+              />
+              <span>
+                قفل الليل الصارم ({schedule.nightLockStartHour || '00:00'} – {schedule.nightLockEndHour || '06:00'}): يُوقِف التدوير والإضافة تلقائياً حتى لو وُجدت نافذة خاصة للحساب
+              </span>
+            </label>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-indigo-950 ps-6">
+              <label className="flex items-center gap-1.5">
+                <span>من:</span>
+                <input
+                  id="night-lock-start"
+                  type="time"
+                  disabled={schedBusy}
+                  value={schedule.nightLockStartHour || '00:00'}
+                  onChange={(e) => handleUpdateSchedule({ ...schedule, nightLockStartHour: e.target.value || '00:00' })}
+                  className="h-9 px-2.5 rounded-lg border border-indigo-200 bg-white font-mono-tabular"
+                />
+              </label>
+              <label className="flex items-center gap-1.5">
+                <span>إلى:</span>
+                <input
+                  id="night-lock-end"
+                  type="time"
+                  disabled={schedBusy}
+                  value={schedule.nightLockEndHour || '06:00'}
+                  onChange={(e) => handleUpdateSchedule({ ...schedule, nightLockEndHour: e.target.value || '06:00' })}
+                  className="h-9 px-2.5 rounded-lg border border-indigo-200 bg-white font-mono-tabular"
+                />
+              </label>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>

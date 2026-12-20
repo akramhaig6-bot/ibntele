@@ -2235,8 +2235,9 @@ export async function executeWarmingPlanStep(accountId: string, forceRun = false
   if (plan.isCompleted) {
     throw new Error('اكتملت خطة التسخين المتدرجة لهذا الحساب بالفعل.');
   }
-  if (!forceRun && !isWarmingPlanDueForDay(plan.lastExecutedAt)) {
-    throw new Error('تم تنفيذ خطوة اليوم مسبقاً خلال آخر 23 ساعة.');
+  const cooldownHrs = Math.max(1, Math.min(168, Number(plan.cooldownHours ?? 23)));
+  if (!forceRun && !isWarmingPlanDueForDay(plan.lastExecutedAt, Date.now(), cooldownHrs)) {
+    throw new Error(`تم تنفيذ خطوة اليوم مسبقاً خلال آخر ${cooldownHrs} ساعة.`);
   }
 
   const account = getAccountById(accountId, false);
@@ -2482,10 +2483,14 @@ export async function runBatchMultiTargetJoinLeave(params: {
   targets: string[];
   action: 'join' | 'leave';
   delayMs?: number;
+  maxDelayMs?: number;
+  maxTargets?: number;
 }) {
-  const cleanIds = Array.from(new Set(params.accountIds.map(String))).slice(0, 20);
-  const cleanTargets = params.targets.slice(0, 25);
-  const staggerMs = Math.min(10000, Math.max(400, Number(params.delayMs) || 900));
+  const cleanIds = Array.from(new Set(params.accountIds.map(String))).slice(0, 50);
+  const targetCap = Math.max(1, Math.min(100, Math.round(Number(params.maxTargets ?? 25))));
+  const cleanTargets = params.targets.slice(0, targetCap);
+  const minStaggerMs = Math.min(30000, Math.max(400, Number(params.delayMs) || 900));
+  const maxStaggerMs = Math.min(30000, Math.max(minStaggerMs, Number(params.maxDelayMs) || minStaggerMs));
 
   const results: BatchJoinTargetResult[] = [];
   let successCount = 0;
@@ -2536,7 +2541,11 @@ export async function runBatchMultiTargetJoinLeave(params: {
       } finally {
         releaseAccountLock(accId, lockOwner);
       }
-      await new Promise((resolve) => setTimeout(resolve, staggerMs));
+      const waitMs =
+        maxStaggerMs > minStaggerMs
+          ? Math.round(minStaggerMs + Math.random() * (maxStaggerMs - minStaggerMs))
+          : minStaggerMs;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
   }
 

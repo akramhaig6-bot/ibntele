@@ -60,6 +60,9 @@ export interface HealthPolicyConfig {
   autoStopConsecutiveErrors: number;
   autoStopFloodsPerHour: number;
   auditIntervalHours: number;
+  bandFullMin?: number;
+  bandNoBulkMin?: number;
+  bandNoJoinMin?: number;
 }
 
 export const DEFAULT_HEALTH_POLICY: HealthPolicyConfig = {
@@ -75,6 +78,9 @@ export const DEFAULT_HEALTH_POLICY: HealthPolicyConfig = {
   autoStopConsecutiveErrors: 10,
   autoStopFloodsPerHour: 3,
   auditIntervalHours: 6,
+  bandFullMin: 80,
+  bandNoBulkMin: 50,
+  bandNoJoinMin: 25,
 };
 
 export interface ScoreBandEligibility {
@@ -95,14 +101,17 @@ export function computeScoreBandEligibility(
   const s = Math.max(0, Math.min(100, Math.round(score)));
   const minPct = Math.max(10, Math.min(100, policy.minProportionalBudgetPct ?? DEFAULT_HEALTH_POLICY.minProportionalBudgetPct));
   const rewarmAt = policy.autoRewarmThreshold ?? DEFAULT_HEALTH_POLICY.autoRewarmThreshold;
+  const fullMin = Math.max(2, Math.min(100, Math.round(policy.bandFullMin ?? DEFAULT_HEALTH_POLICY.bandFullMin ?? 80)));
+  const noBulkMin = Math.max(1, Math.min(fullMin - 1, Math.round(policy.bandNoBulkMin ?? DEFAULT_HEALTH_POLICY.bandNoBulkMin ?? 50)));
+  const noJoinMin = Math.max(1, Math.min(noBulkMin, Math.round(policy.bandNoJoinMin ?? DEFAULT_HEALTH_POLICY.bandNoJoinMin ?? 25)));
 
   const proportionalBudgetPct =
     s <= 0 ? 0 : Math.max(minPct, Math.min(100, Math.round((s / 100) * 100)));
 
-  if (s >= 80) {
+  if (s >= fullMin) {
     return {
       band: 'full',
-      labelAr: 'كامل الصلاحية (80–100)',
+      labelAr: `كامل الصلاحية (${fullMin}–100)`,
       allowFullAutomation: true,
       allowBulkColdSend: true,
       allowGroupJoin: true,
@@ -111,10 +120,10 @@ export function computeScoreBandEligibility(
       requiresRewarm: false,
     };
   }
-  if (s >= 50) {
+  if (s >= noBulkMin) {
     return {
       band: 'no_bulk_cold',
-      labelAr: 'منع الإرسال الجماعي الجديد (50–79)',
+      labelAr: `منع الإرسال الجماعي الجديد (${noBulkMin}–${fullMin - 1})`,
       allowFullAutomation: false,
       allowBulkColdSend: false,
       allowGroupJoin: true,
@@ -123,10 +132,10 @@ export function computeScoreBandEligibility(
       requiresRewarm: s <= rewarmAt,
     };
   }
-  if (s >= 25) {
+  if (s >= noJoinMin) {
     return {
       band: 'no_bulk_or_join',
-      labelAr: 'منع الإرسال والانضمام (25–49)',
+      labelAr: `منع الإرسال والانضمام (${noJoinMin}–${Math.max(noJoinMin, noBulkMin - 1)})`,
       allowFullAutomation: false,
       allowBulkColdSend: false,
       allowGroupJoin: false,
@@ -138,7 +147,7 @@ export function computeScoreBandEligibility(
   if (s >= 1) {
     return {
       band: 'no_outbound',
-      labelAr: 'إيقاف الإرسال الصادر (1–24)',
+      labelAr: `إيقاف الإرسال الصادر (1–${Math.max(1, noJoinMin - 1)})`,
       allowFullAutomation: false,
       allowBulkColdSend: false,
       allowGroupJoin: false,
