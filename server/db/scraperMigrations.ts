@@ -21,14 +21,6 @@ export function runScraperMigrations(db: DatabaseSync): void {
   ensureColumn(db, 'leads', 'notes', 'TEXT');
   ensureColumn(db, 'leads', 'phoneStatus', 'TEXT');
 
-  // Section C additive non-destructive columns
-  ensureColumn(db, 'scrape_filter_presets', 'config_json', "TEXT NOT NULL DEFAULT '{}'");
-  ensureColumn(db, 'scrape_jobs', 'output_mode', "TEXT NOT NULL DEFAULT 'merged'");
-  ensureColumn(db, 'scrape_jobs', 'sort_order', "TEXT NOT NULL DEFAULT 'default'");
-  ensureColumn(db, 'scrape_jobs', 'auto_join', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'scrape_jobs', 'auto_leave', 'INTEGER NOT NULL DEFAULT 0');
-  ensureColumn(db, 'scrape_jobs', 'export_id', 'TEXT');
-
   const statements = [
     `CREATE TABLE IF NOT EXISTS scrape_databases (
       id TEXT PRIMARY KEY,
@@ -156,4 +148,12 @@ export function runScraperMigrations(db: DatabaseSync): void {
   for (const sql of statements) {
     db.exec(sql);
   }
+
+  // Section C additive non-destructive columns (must run after CREATE TABLE IF NOT EXISTS)
+  ensureColumn(db, 'scrape_filter_presets', 'config_json', "TEXT NOT NULL DEFAULT '{}'");
+  ensureColumn(db, 'scrape_jobs', 'output_mode', "TEXT NOT NULL DEFAULT 'merged'");
+  ensureColumn(db, 'scrape_jobs', 'sort_order', "TEXT NOT NULL DEFAULT 'default'");
+  ensureColumn(db, 'scrape_jobs', 'auto_join', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'scrape_jobs', 'auto_leave', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'scrape_jobs', 'export_id', 'TEXT');
 }

@@ -9,36 +9,6 @@ export function runGrowthMigrations(db: DatabaseSync): void {
     }
   };
 
-  // Non-destructive extensions to existing Growth tables
-  const alterCols = [
-    `ALTER TABLE destinations ADD COLUMN priority INTEGER NOT NULL DEFAULT 5`,
-    `ALTER TABLE destinations ADD COLUMN group_name TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE destinations ADD COLUMN rotate_target_id TEXT`,
-    `ALTER TABLE destinations ADD COLUMN age_days INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE destinations ADD COLUMN posts_count INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE destinations ADD COLUMN activity_score INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE destinations ADD COLUMN daily_add_limit INTEGER NOT NULL DEFAULT 150`,
-    `ALTER TABLE destinations ADD COLUMN last_perm_check_at TEXT`,
-    `ALTER TABLE destinations ADD COLUMN service_cleanup_enabled INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE invite_links ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE invite_links ADD COLUMN campaign_tag TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE invite_links ADD COLUMN channel_tag TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE invite_links ADD COLUMN rotate_every_hours INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE invite_links ADD COLUMN last_rotated_at TEXT`,
-    `ALTER TABLE invite_links ADD COLUMN forced_sub_channel TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE invite_links ADD COLUMN telegram_managed INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE join_requests ADD COLUMN source_tag TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE join_requests ADD COLUMN is_subscribed INTEGER`,
-    `ALTER TABLE join_requests ADD COLUMN reviewed_by TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE join_requests ADD COLUMN scheduled_approve_at TEXT`,
-    `ALTER TABLE join_requests ADD COLUMN destination_title TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE growth_account_meta ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0`,
-    `ALTER TABLE growth_account_meta ADD COLUMN excluded_reason TEXT NOT NULL DEFAULT ''`,
-    `ALTER TABLE growth_account_meta ADD COLUMN last_switch_at TEXT`,
-    `ALTER TABLE growth_account_meta ADD COLUMN duty_rest_until TEXT`,
-  ];
-  for (const sql of alterCols) safeExec(sql);
-
   db.exec(`
     CREATE TABLE IF NOT EXISTS growth_settings (
       workspace_id TEXT PRIMARY KEY,
@@ -165,4 +135,34 @@ export function runGrowthMigrations(db: DatabaseSync): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
   `);
+
+  // Non-destructive extensions to existing Growth tables (must run after CREATE TABLE IF NOT EXISTS)
+  const alterCols = [
+    `ALTER TABLE destinations ADD COLUMN priority INTEGER NOT NULL DEFAULT 5`,
+    `ALTER TABLE destinations ADD COLUMN group_name TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE destinations ADD COLUMN rotate_target_id TEXT`,
+    `ALTER TABLE destinations ADD COLUMN age_days INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE destinations ADD COLUMN posts_count INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE destinations ADD COLUMN activity_score INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE destinations ADD COLUMN daily_add_limit INTEGER NOT NULL DEFAULT 150`,
+    `ALTER TABLE destinations ADD COLUMN last_perm_check_at TEXT`,
+    `ALTER TABLE destinations ADD COLUMN service_cleanup_enabled INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE invite_links ADD COLUMN is_primary INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE invite_links ADD COLUMN campaign_tag TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE invite_links ADD COLUMN channel_tag TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE invite_links ADD COLUMN rotate_every_hours INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE invite_links ADD COLUMN last_rotated_at TEXT`,
+    `ALTER TABLE invite_links ADD COLUMN forced_sub_channel TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE invite_links ADD COLUMN telegram_managed INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE join_requests ADD COLUMN source_tag TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE join_requests ADD COLUMN is_subscribed INTEGER`,
+    `ALTER TABLE join_requests ADD COLUMN reviewed_by TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE join_requests ADD COLUMN scheduled_approve_at TEXT`,
+    `ALTER TABLE join_requests ADD COLUMN destination_title TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE growth_account_meta ADD COLUMN queue_order INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE growth_account_meta ADD COLUMN excluded_reason TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE growth_account_meta ADD COLUMN last_switch_at TEXT`,
+    `ALTER TABLE growth_account_meta ADD COLUMN duty_rest_until TEXT`,
+  ];
+  for (const sql of alterCols) safeExec(sql);
 }
